@@ -988,15 +988,14 @@ if role == "relay":
 else:
     # Port 53 → direct (relay dns-via-eu на 94.140.14.14 и т.п.).
     # Не freedom redirect на 127.0.0.1:5353: Xray 26.11 finalrule blackhole'ит
-    # redirect на адрес из dns.servers (AdGuard). Loopback → direct до geoip:private,
-    # иначе private включает 127.0.0.0/8 и режет локальный AdGuard/сервисы.
+    # redirect на адрес из dns.servers (AdGuard).
+    # geoip:private → direct: на exit-сервере LAN/loopback не блокируем (это не клиентский профиль).
     outbounds = [direct, block]
     rules = [
         {"type": "field", "inboundTag": ["xhttp-in"], "port": 53, "outboundTag": "direct"},
         {"type": "field", "protocol": ["bittorrent"], "outboundTag": "block"},
         {"type": "field", "domain": ["geosite:category-ads-all", "geosite:category-public-tracker"], "outboundTag": "block"},
-        {"type": "field", "ip": ["127.0.0.0/8", "::1/128"], "outboundTag": "direct"},
-        {"type": "field", "ip": ["geoip:private"], "outboundTag": "block"},
+        {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
     ]
     if role == "edge" and warp_enabled == "1":
         outbounds.append(warp_outbound())
