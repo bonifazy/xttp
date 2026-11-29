@@ -410,6 +410,9 @@ write_secrets() {
     printf 'SUBS_PATH=%s\n' "${SUBS_PATH:-}"
     if [[ "$ROLE" == "relay" ]]; then
       printf 'EU_UUID=%s\n' "${EU_UUID:-}"
+      printf 'EU_SERVER_DOMAIN=%s\n' "${EU_SERVER_DOMAIN:-}"
+      printf 'EU_SERVER_PORT=%s\n' "${EU_SERVER_PORT:-443}"
+      printf 'EU_SNI=%s\n' "${EU_SNI:-${EU_SERVER_DOMAIN:-}}"
       printf 'EU_XHTTP_PATH=%s\n' "${EU_XHTTP_PATH:-}"
       printf 'EU_XHTTP_MODE=%s\n' "${EU_XHTTP_MODE:-packet-up}"
     fi
@@ -778,6 +781,10 @@ write_xray_config() {
       echo "write_xray_config: нет EU_UUID" >&2
       return 1
     fi
+    if [[ -z "${EU_SERVER_DOMAIN:-}" ]]; then
+      echo "write_xray_config: нет EU_SERVER_DOMAIN (сначала resolve_relay_eu_uuid / EU_SERVER_LINK)" >&2
+      return 1
+    fi
     if [[ -z "${EU_XHTTP_PATH:-}" ]]; then
       echo "write_xray_config: нет EU_XHTTP_PATH (ссылка backbone без type=xhttp&path=)" >&2
       return 1
@@ -979,16 +986,16 @@ if role == "relay":
     else:
         rules.append({"type": "field", "ip": ["geoip:ru", "geoip:private"], "outboundTag": "direct"})
 else:
-    dns_local = {
-        "protocol": "freedom",
-        "tag": "dns-local",
-        "settings": {"redirect": f"{ag_addr}:{ag_port}"},
-    }
-    outbounds = [direct, block, dns_local]
+    # Port 53 → direct (relay dns-via-eu на 94.140.14.14 и т.п.).
+    # Не freedom redirect на 127.0.0.1:5353: Xray 26.11 finalrule blackhole'ит
+    # redirect на адрес из dns.servers (AdGuard). Loopback → direct до geoip:private,
+    # иначе private включает 127.0.0.0/8 и режет локальный AdGuard/сервисы.
+    outbounds = [direct, block]
     rules = [
-        {"type": "field", "inboundTag": ["xhttp-in"], "port": 53, "outboundTag": "dns-local"},
+        {"type": "field", "inboundTag": ["xhttp-in"], "port": 53, "outboundTag": "direct"},
         {"type": "field", "protocol": ["bittorrent"], "outboundTag": "block"},
         {"type": "field", "domain": ["geosite:category-ads-all", "geosite:category-public-tracker"], "outboundTag": "block"},
+        {"type": "field", "ip": ["127.0.0.0/8", "::1/128"], "outboundTag": "direct"},
         {"type": "field", "ip": ["geoip:private"], "outboundTag": "block"},
     ]
     if role == "edge" and warp_enabled == "1":
