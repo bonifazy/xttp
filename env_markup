@@ -42,7 +42,8 @@ WARP_ENABLED=0
 # WARP_DOMAINS="${WARP_DOMAINS},youtube.com,youtu.be,yt.be,youtube-nocookie.com,youtubekids.com,googlevideo.com,ytimg.com,ggpht.com"
 # WARP_DOMAINS="${WARP_DOMAINS},youtubei.googleapis.com,youtube.googleapis.com,youtubeembeddedplayer.googleapis.com,yt3.googleusercontent.com"
 
-# AdGuard. for ROLE=relay: ru* over Yandex, other → DNS_PROVIDERS, default Google DoH.
+# AdGuard. ROLE=relay|edge: *.ru/.su/.рф → Yandex DoH; rest → DNS_PROVIDERS (default Google DoH).
+# ROLE=backbone: все зоны → DNS_PROVIDERS.
 #   google      https://dns.google/dns-query
 #   cloudflare  https://cloudflare-dns.com/dns-query  1.1.1.1  1.0.0.1
 #   dnswatch    84.200.69.80  84.200.70.40

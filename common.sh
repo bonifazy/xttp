@@ -61,7 +61,7 @@ XRAY_USER="${XRAY_USER:-nobody}"
 XRAY_GROUP="${XRAY_GROUP:-nogroup}"
 
 ROLE="${ROLE:-edge}"
-# Первый в DNS_PROVIDERS — основной апстрим (не-*.ru на relay; все зоны на edge/backbone). Каталог: env_markup.
+# Первый в DNS_PROVIDERS — основной апстрим (не-*.ru на relay/edge; на backbone — все зоны). Каталог: env_markup.
 DNS_PROVIDERS="${DNS_PROVIDERS:-google}"
 DOMAIN_NAME="${DOMAIN_NAME:-}"
 # SUBS_PATH из .env игнорируем: берём из secrets. main.sh генерирует, только если пусто.
@@ -760,7 +760,8 @@ publish_link() {
 # Собирает /usr/local/etc/xray/config.json. В xhttpSettings только path и mode.
 # XHTTP-паддинг ядро ставит само (xPaddingBytes 100-1000, Referer x_padding / X-Padding).
 # DNS только в AdGuard 127.0.0.1:5353.
-# relay: *.ru/*.su/*.рф — Яндекс DoH; hop — DNS хостера; остальное — DNS_PROVIDERS (по умолчанию Google DoH).
+# relay/edge: *.ru/*.su/*.рф — Яндекс DoH; остальное — DNS_PROVIDERS (по умолчанию Google DoH).
+# relay дополнительно: hop-домен → DNS хостера. backbone: все зоны → DNS_PROVIDERS.
 # edge/backbone уже в EU: UDP/TCP 53 с xhttp-in → этот же AdGuard.
 # Все роли: VLESS+XHTTP на 127.0.0.1 (TLS снимает HAProxy).
 # relay outbound: XHTTP packet-up + TLS на backbone.
@@ -1500,8 +1501,8 @@ write_adguard_config() {
   ADGUARD_NEED_RESTART=0
   adguard_expand_dns_providers
   export ADGUARD_UPSTREAM_LINES ADGUARD_FALLBACK_LINES DNS_PROVIDERS
-  if [[ "$ROLE" == "relay" ]]; then
-    echo "AdGuard: relay split *.ru → Yandex DoH; остальное → ${ADGUARD_DNS_DEFAULT} (${DNS_PROVIDERS})"
+  if [[ "$ROLE" == "relay" || "$ROLE" == "edge" ]]; then
+    echo "AdGuard: ${ROLE} split *.ru → Yandex DoH; остальное → ${ADGUARD_DNS_DEFAULT} (${DNS_PROVIDERS})"
   else
     echo "AdGuard: DNS_PROVIDERS=${DNS_PROVIDERS} (основной=${ADGUARD_DNS_DEFAULT})"
   fi
@@ -1629,6 +1630,7 @@ if role == "relay":
             names.append(n)
     if names:
         print("[/" + "/".join(names) + "/]" + hoster_ns())
+if role in ("relay", "edge"):
     print("[/common.dot.dns.yandex.net/]77.88.8.8")
     print("[/ru/su/xn--p1ai/]https://common.dot.dns.yandex.net/dns-query 77.88.8.8")
 for u in upstreams:
@@ -1986,7 +1988,7 @@ assert_role_frontends() {
   rm -f "$tmp"
 }
 
-# Живой запрос в AdGuard :5353 + query log. Relay: max.ru → Яндекс DoH, instagram.com → DNS_PROVIDERS.
+# Живой запрос в AdGuard :5353 + query log. relay/edge: max.ru → Яндекс DoH, instagram.com → DNS_PROVIDERS.
 assert_adguard_dns_split() {
   echo "Проверка DNS AdGuard: max.ru и instagram.com @${ADGUARD_DNS_ADDR}:${ADGUARD_DNS_PORT}"
   adguard_expand_dns_providers
@@ -2143,8 +2145,8 @@ for host, expect in checks:
     else:
         hit = general_hit(low)
         want = providers
-    if role != "relay":
-        print(f"{host}: {ips}  upstream={upstream or '-'}  cached={cached}  (не relay — split не проверяем)")
+    if role not in ("relay", "edge"):
+        print(f"{host}: {ips}  upstream={upstream or '-'}  cached={cached}  (не relay/edge — split не проверяем)")
         continue
     if hit:
         print(f"OK {host}: {ips}  upstream={upstream}  cached={cached}  ({want})")
