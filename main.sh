@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 #
 # Перед ./main.sh:
-#   1. .env из env_markup — ROLE и переменные для этой роли
+#   1. .env из env_markup — ROLE, PROTOCOL (xttp|hysteria) и переменные для этой роли
 #   2. Сертификаты: /tmp/{fullchain.crt,cert.key} (купленный wildcard) или
 #      Let's Encrypt на DOMAIN_NAME (ACME_EMAIL в .env, автообновление)
 #      При паре в /tmp CERT_DOMAIN определяется по SAN сертификата, который
@@ -11,8 +11,8 @@
 #      (YouTube/список в WARP_DOMAINS через WARP). SUBS_PATH из secrets.
 #
 # Идемпотентно: .xttp_secrets не перезаписывает. Конфиги собирает заново.
-# ROLE=relay/edge: клиентская ссылка — XHTTP stream-up; downloadSettings использует TCP второй порт или HTTP/3.
-# ROLE=backbone: ссылка для relay — XHTTP packet-up; снаружи HAProxy+SearXNG.
+# PROTOCOL=xttp: ROLE=relay/edge — XHTTP; backbone — hop packet-up.
+# PROTOCOL=hysteria: ROLE=edge — Hysteria2 UDP :CLIENT_PORT; TCP — HAProxy+SearXNG.
 # Xray: официальный ELF XTLS из xray-core/xray-linux-* (на Mac: ./build_xray_release.sh).
 set -euo pipefail
 
@@ -33,6 +33,7 @@ LINK_FILE="/var/www/html/${SUBS_PATH}/update_subs_link"
 
 echo ""
 echo "ROLE: $ROLE"
+echo "PROTOCOL: $PROTOCOL"
 echo "DOMAIN_NAME: $DOMAIN_NAME"
 echo "CERT_DOMAIN: $CERT_DOMAIN"
 echo "SSL_DIR: $SSL_DIR"
@@ -57,7 +58,7 @@ fi
 if [[ "$CDN_ENABLED" == "1" ]]; then
   echo "CDN: HTTP origin :${CDN_ORIGIN_PORT}, uplink=${CDN_UPLINK_HTTP_METHOD}/${CDN_UPLINK_DATA_PLACEMENT} (${CDN_UPLINK_CHUNK_SIZE} B)"
 fi
-if [[ "$ROLE" == "relay" || "$ROLE" == "edge" ]]; then
+if [[ "$PROTOCOL" == "xttp" && ( "$ROLE" == "relay" || "$ROLE" == "edge" ) ]]; then
   echo "DOWNLOAD_PORT: ${DOWNLOAD_LISTEN:-0}"
   echo "XHTTP_H3_DOWNLOAD: ${XHTTP_H3_DOWNLOAD}"
   echo "CLIENT_MODE: $CLIENT_MODE"
@@ -135,6 +136,98 @@ searxng_up
 adguard_up
 echo ""
 
+# SIGHUP от оборванного SSH не должен резать main.sh.
+trap '' HUP
+
+add_cron() {
+  local line="$1"
+  local marker="$2"
+  local current
+  current="$(sudo crontab -l 2>/dev/null || true)"
+  if printf '%s\n' "$current" | grep -qF "$marker"; then
+    current="$(printf '%s\n' "$current" | grep -vF "$marker" || true)"
+    echo "Cron обновлён: $marker"
+  else
+    echo "Добавлен sudo crontab:"
+  fi
+  printf '%s\n' "$current" "$line" | grep -v '^$' | sudo crontab -
+  echo "$line"
+}
+
+if [[ "$PROTOCOL" == "hysteria" ]]; then
+  echo "PROTOCOL=hysteria — клиентский туннель Hysteria2, TCP-сайт без Xray inbound"
+  ensure_hysteria_secrets
+  write_secrets
+  LINK_FILE="/var/www/html/${SUBS_PATH}/update_subs_link"
+  echo "HYSTERIA_PASSWORD: задан"
+
+  echo "Собираю конфиги (HAProxy TCP + Hysteria UDP)"
+  write_nginx_config
+  echo "Пишу HAProxy"
+  write_haproxy_config
+  write_hysteria_config
+  install_hysteria
+  chmod +x "${SCRIPT_DIR}/"*.sh
+  publish_hysteria_link
+  echo ""
+
+  echo "Тест Nginx"
+  sudo nginx -t
+  sudo systemctl restart nginx
+  sleep 1
+  sudo systemctl status nginx --no-pager
+  echo ""
+
+  echo "Тест HAProxy"
+  sudo haproxy -c -f "$HAPROXY_CFG"
+  sudo systemctl unmask haproxy
+  sudo systemctl enable haproxy
+  sudo systemctl restart haproxy
+  sleep 1
+  sudo systemctl status haproxy --no-pager
+  echo ""
+
+  # Xray не нужен для клиентского hysteria на edge — останавливаем, если был.
+  if systemctl list-unit-files xray.service >/dev/null 2>&1; then
+    sudo systemctl disable --now xray 2>/dev/null || true
+    echo "xray.service остановлен (PROTOCOL=hysteria)"
+  fi
+
+  echo "systemctl enable --now / restart hysteria"
+  sudo systemctl daemon-reload
+  sudo systemctl enable hysteria
+  restart_hysteria
+  sudo systemctl status hysteria --no-pager
+  echo ""
+
+  add_cron "58 23 * * * truncate -s 0 /var/log/nginx/access.log /var/log/nginx/error.log /var/log/haproxy.log 2>/dev/null || true" "/var/log/nginx/access.log"
+  # Снять xttp-only cron (geodata/xray logs), если переключились с xttp.
+  current="$(sudo crontab -l 2>/dev/null || true)"
+  current="$(printf '%s\n' "$current" \
+    | grep -vF "update_geodata.sh" \
+    | grep -vF "clear_xray_logs.sh" \
+    | grep -v '^$' || true)"
+  printf '%s\n' "$current" | grep -v '^$' | sudo crontab - || true
+  install_client_rotation_cron 5 0
+
+  assert_hysteria_frontend
+  echo ""
+
+  subs_url="$(https_url "$DOMAIN_NAME" "${SUBS_PATH}/update_subs_link" "$CLIENT_PORT")"
+  echo "Файл подписки: $LINK_FILE"
+  echo "Ссылка:"
+  sudo cat "$LINK_FILE"
+  echo ""
+  echo "Тест с локального компьютера:"
+  echo "curl -fsS '${subs_url}'"
+  echo ""
+  assert_adguard_dns_split
+  exit 0
+fi
+
+# ——— PROTOCOL=xttp (как раньше) ———
+stop_hysteria_if_present
+
 # Официальный Xray XTLS из xray-core/xray-linux-*.
 install_xray
 echo ""
@@ -177,8 +270,6 @@ chmod +x "${SCRIPT_DIR}/"*.sh
 publish_link
 echo ""
 
-# SIGHUP от оборванного SSH (туннель через этот же xray) не должен резать main.sh.
-trap '' HUP
 echo "Тест Nginx"
 sudo nginx -t
 sudo systemctl restart nginx
@@ -203,47 +294,26 @@ restart_xray
 sudo systemctl status xray --no-pager
 echo ""
 
-add_cron() {
-  local line="$1"
-  local marker="$2"
-  local current
-  current="$(sudo crontab -l 2>/dev/null || true)"
-  if printf '%s\n' "$current" | grep -qF "$marker"; then
-    current="$(printf '%s\n' "$current" | grep -vF "$marker" || true)"
-    echo "Cron обновлён: $marker"
-  else
-    echo "Добавлен sudo crontab:"
-  fi
-  printf '%s\n' "$current" "$line" | grep -v '^$' | sudo crontab -
-  echo "$line"
-}
-
 # До assert: иначе падение проверки оставляет crontab пустым.
 add_cron "0 6 * * 1 ${SCRIPT_DIR}/update_geodata.sh" "update_geodata.sh"
 add_cron "58 23 * * * truncate -s 0 /var/log/nginx/access.log /var/log/nginx/error.log /var/log/haproxy.log 2>/dev/null || true" "/var/log/nginx/access.log"
 add_cron "59 23 * * * ${SCRIPT_DIR}/clear_xray_logs.sh" "clear_xray_logs.sh"
 
-current="$(sudo crontab -l 2>/dev/null || true)"
-current="$(printf '%s\n' "$current" \
-  | grep -vF "change_uuid.sh" \
-  | grep -vF "change_uuid_and_path.sh" \
-  | grep -vF "Ротация XTTP UUID для edge EU сервера" \
-  | grep -vF "Ротация UUID и XHTTP_PATH для edge EU сервера" \
-  | grep -vF "Ротация UUID и XHTTP_PATH (клиентская ссылка)" \
-  | grep -v '^$' || true)"
 # relay и edge — клиентская ссылка. backbone: hop в EU_SERVER_LINK, не ротируем.
 if [[ "$ROLE" == "relay" || "$ROLE" == "edge" ]]; then
-  rot_comment="# Ротация UUID и XHTTP_PATH (клиентская ссылка)"
-  printf '%s\n' \
-    "$current" \
-    "$rot_comment" \
-    "1 0 3,7,13,17,23,27 * * ${SCRIPT_DIR}/change_uuid_and_path.sh" \
-    | grep -v '^$' | sudo crontab -
-  echo "Cron: change_uuid_and_path.sh (${ROLE}: UUID + XHTTP_PATH)"
-  echo "1 0 3,7,13,17,23,27 * * ${SCRIPT_DIR}/change_uuid_and_path.sh"
+  install_client_rotation_cron 1 0
 else
+  current="$(sudo crontab -l 2>/dev/null || true)"
+  current="$(printf '%s\n' "$current" \
+    | grep -vF "change_uuid.sh" \
+    | grep -vF "change_uuid_and_path.sh" \
+    | grep -vF "change_hysteria_passwd.sh" \
+    | grep -vF "Ротация XTTP UUID" \
+    | grep -vF "Ротация UUID и XHTTP_PATH" \
+    | grep -vF "Ротация Hysteria password" \
+    | grep -v '^$' || true)"
   printf '%s\n' "$current" | grep -v '^$' | sudo crontab - || true
-  echo "Cron: change_uuid_and_path.sh снят (ROLE=${ROLE}, hop не ротируем)"
+  echo "Cron ротации клиента снят (ROLE=${ROLE}, hop не ротируем)"
 fi
 
 assert_role_frontends

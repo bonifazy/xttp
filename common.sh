@@ -61,6 +61,10 @@ XRAY_USER="${XRAY_USER:-nobody}"
 XRAY_GROUP="${XRAY_GROUP:-nogroup}"
 
 ROLE="${ROLE:-edge}"
+# xttp (VLESS+XHTTP) или hysteria (Hysteria2). Каталог: env_markup.
+PROTOCOL="${PROTOCOL:-xttp}"
+# День ротации клиента (2–7) + каждые +5 до конца месяца. Только в .xttp_secrets, скрипт выбирает сам.
+ROTATION_START_DAY="${ROTATION_START_DAY:-}"
 # Первый в DNS_PROVIDERS — основной апстрим (не-*.ru на relay/edge; на backbone — все зоны). Каталог: env_markup.
 DNS_PROVIDERS="${DNS_PROVIDERS:-google}"
 DOMAIN_NAME="${DOMAIN_NAME:-}"
@@ -122,7 +126,6 @@ fi
 if [[ -n "${WARP_ENDPOINT:-}" && "$WARP_ENDPOINT" != *:* ]]; then
   WARP_ENDPOINT="${WARP_ENDPOINT}:2408"
 fi
-
 SUBS_PATH="${SUBS_PATH:-}"
 LINK_FILE="/var/www/html/${SUBS_PATH}/update_subs_link"
 
@@ -171,6 +174,16 @@ case "$ROLE" in
   relay|edge|backbone) ;;
   *) _die "ROLE должен быть relay, edge или backbone. Сейчас: '${ROLE}'" ;;
 esac
+
+case "$PROTOCOL" in
+  xttp|hysteria) ;;
+  *) _die "PROTOCOL должен быть xttp или hysteria. Сейчас: '${PROTOCOL}'" ;;
+esac
+if [[ "$PROTOCOL" == "hysteria" ]]; then
+  [[ "$ROLE" == "edge" ]] || _die "PROTOCOL=hysteria пока только для ROLE=edge (клиентский выход с VPS)"
+  [[ "$CDN_ENABLED" == "0" ]] || _die "PROTOCOL=hysteria несовместим с CDN_ENABLED=1"
+  [[ "$XHTTP_H3_DOWNLOAD" == "0" ]] || _die "PROTOCOL=hysteria занимает UDP :CLIENT_PORT — выключите XHTTP_H3_DOWNLOAD"
+fi
 
 case "$CDN_ENABLED" in
   0|1) ;;
@@ -400,7 +413,7 @@ print("".join(secrets.choice(alphabet) for _ in range(n)))
 PY
 }
 
-# Пишет .xttp_secrets текущими UUID / XHTTP_PATH / hop EU_*.
+# Пишет .xttp_secrets текущими UUID / XHTTP_PATH / hop EU_* / HYSTERIA_PASSWORD / ROTATION_START_DAY.
 # umask 077 + chmod 600 + dim:dim, даже если пишет root из cron.
 write_secrets() {
   umask 077
@@ -408,6 +421,12 @@ write_secrets() {
     printf 'UUID=%s\n' "${UUID:-}"
     printf 'XHTTP_PATH=%s\n' "${XHTTP_PATH:-}"
     printf 'SUBS_PATH=%s\n' "${SUBS_PATH:-}"
+    if [[ -n "${HYSTERIA_PASSWORD:-}" ]]; then
+      printf 'HYSTERIA_PASSWORD=%s\n' "$HYSTERIA_PASSWORD"
+    fi
+    if [[ -n "${ROTATION_START_DAY:-}" ]]; then
+      printf 'ROTATION_START_DAY=%s\n' "$ROTATION_START_DAY"
+    fi
     if [[ "$ROLE" == "relay" ]]; then
       printf 'EU_UUID=%s\n' "${EU_UUID:-}"
       printf 'EU_SERVER_DOMAIN=%s\n' "${EU_SERVER_DOMAIN:-}"
@@ -421,6 +440,57 @@ write_secrets() {
   chown_project_user "$SECRETS_FILE"
 }
 
+# Старт ротации 2–7; дни = start, start+5, … ≤31. Берёт из secrets или генерирует один раз.
+ensure_rotation_start_day() {
+  if [[ -n "${ROTATION_START_DAY:-}" ]] && [[ "$ROTATION_START_DAY" =~ ^[0-9]+$ ]] \
+    && [[ "$ROTATION_START_DAY" -ge 2 && "$ROTATION_START_DAY" -le 7 ]]; then
+    return 0
+  fi
+  ROTATION_START_DAY="$("$PYTHON" -c 'import secrets; print(secrets.randbelow(6)+2)')"
+  echo "ROTATION_START_DAY=${ROTATION_START_DAY} (случайно 2–7 → secrets)"
+}
+
+# Список дней cron: 2,7,12,... от ROTATION_START_DAY.
+rotation_cron_days() {
+  ensure_rotation_start_day
+  local d="$ROTATION_START_DAY" out=""
+  while [[ "$d" -le 31 ]]; do
+    [[ -n "$out" ]] && out+=","
+    out+="$d"
+    d=$((d + 5))
+  done
+  printf '%s' "$out"
+}
+
+# Ставит/обновляет cron ротации клиентской ссылки (xttp UUID/path или hysteria password).
+install_client_rotation_cron() {
+  local days script comment minute hour current
+  days="$(rotation_cron_days)"
+  minute="${1:-1}"
+  hour="${2:-0}"
+  if [[ "$PROTOCOL" == "hysteria" ]]; then
+    script="${SCRIPT_DIR}/change_hysteria_passwd.sh"
+    comment="# Ротация Hysteria password (дни ${days}, старт ${ROTATION_START_DAY}+5)"
+  else
+    script="${SCRIPT_DIR}/change_uuid_and_path.sh"
+    comment="# Ротация UUID и XHTTP_PATH (дни ${days}, старт ${ROTATION_START_DAY}+5)"
+  fi
+  current="$(sudo crontab -l 2>/dev/null || true)"
+  current="$(printf '%s\n' "$current" \
+    | grep -vF "change_uuid.sh" \
+    | grep -vF "change_uuid_and_path.sh" \
+    | grep -vF "change_hysteria_passwd.sh" \
+    | grep -vF "Ротация XTTP UUID для edge EU сервера" \
+    | grep -vF "Ротация UUID и XHTTP_PATH для edge EU сервера" \
+    | grep -vF "Ротация UUID и XHTTP_PATH (клиентская ссылка)" \
+    | grep -vF "Ротация Hysteria password" \
+    | grep -v '^$' || true)"
+  printf '%s\n' "$current" "$comment" "${minute} ${hour} ${days} * * ${script}" \
+    | grep -v '^$' | sudo crontab -
+  echo "Cron ротация: ${minute} ${hour} ${days} * * ${script}"
+  echo "ROTATION_START_DAY=${ROTATION_START_DAY} → дни месяца: ${days}"
+}
+
 # Первый запуск: UUID и XHTTP_PATH. Повторный — только читает.
 # SUBS_PATH, который уже выставил main.sh, secrets не затирает.
 ensure_secrets() {
@@ -431,6 +501,7 @@ ensure_secrets() {
     XHTTP_PATH="/$(generate_uuid)"
     echo "XHTTP_PATH сгенерирован"
     [[ -n "$keep_subs" ]] && SUBS_PATH="$keep_subs"
+    ensure_rotation_start_day
     write_secrets
     LINK_FILE="/var/www/html/${SUBS_PATH}/update_subs_link"
     return 0
@@ -448,8 +519,9 @@ ensure_secrets() {
   if [[ -z "${XHTTP_PATH:-}" ]]; then
     XHTTP_PATH="/$(generate_uuid)"
     echo "В .xttp_secrets не было XHTTP_PATH — сгенерирован"
-    write_secrets
   fi
+  ensure_rotation_start_day
+  write_secrets
 }
 
 # https URL. Порт 443 в authority не пишем.
@@ -663,6 +735,9 @@ apply_ufw() {
     fi
     if [[ "$XHTTP_H3_DOWNLOAD" == "1" ]]; then
       sudo ufw allow "${CLIENT_PORT}/udp" comment "XHTTP HTTP/3 download"
+    fi
+    if [[ "$PROTOCOL" == "hysteria" ]]; then
+      sudo ufw allow "${CLIENT_PORT}/udp" comment "Hysteria2"
     fi
     if [[ -n "${DOWNLOAD_LISTEN:-}" ]]; then
       sudo ufw allow "${DOWNLOAD_LISTEN}/tcp" comment "HTTPS download"
@@ -1035,7 +1110,8 @@ PY
 }
 
 write_haproxy_config() {
-  if [[ -z "${XHTTP_PATH:-}" ]]; then
+  # PROTOCOL=hysteria: TCP сайт/подписка без be_xray; UDP забирает Hysteria.
+  if [[ "$PROTOCOL" != "hysteria" && -z "${XHTTP_PATH:-}" ]]; then
     echo "write_haproxy_config: нет XHTTP_PATH" >&2
     return 1
   fi
@@ -1043,6 +1119,8 @@ write_haproxy_config() {
   local cdn_port="$CDN_ORIGIN_PORT"
   local h2_fe_be=0
   local hap_ver hap_maj hap_min
+  local xhttp_path="${XHTTP_PATH:-/xttp-disabled}"
+  local h3_flag="$XHTTP_H3_DOWNLOAD"
   # 2.4 (Ubuntu 22.04): tune.h2.initial-window-size. 2.6+: fe/be.
   # haproxy обычно в /usr/sbin — его нет в PATH у dim; с set -e это роняло main.sh.
   local hap_bin=""
@@ -1061,15 +1139,19 @@ write_haproxy_config() {
   if [[ "${hap_maj:-0}" -gt 2 ]] || { [[ "${hap_maj:-0}" -eq 2 ]] && [[ "${hap_min:-0}" -ge 6 ]]; }; then
     h2_fe_be=1
   fi
-  "$PYTHON" - "/tmp/haproxy.cfg" "$DOMAIN_NAME" "$SUBS_PATH" "$XHTTP_PATH" \
+  if [[ "$PROTOCOL" == "hysteria" ]]; then
+    h3_flag=0
+  fi
+  "$PYTHON" - "/tmp/haproxy.cfg" "$DOMAIN_NAME" "$SUBS_PATH" "$xhttp_path" \
     "$ALLOWED_IP" "$HAPROXY_CERT" "$XRAY_XHTTP_LISTEN" "$XRAY_XHTTP_PORT" \
     "$NGINX_FALLBACK" "$DECOY_ADDR" "$tls_port" "$h2_fe_be" "${DOWNLOAD_LISTEN:-}" \
-    "$XHTTP_H3_DOWNLOAD" "$CDN_ENABLED" "$cdn_port" <<'PY'
+    "$h3_flag" "$CDN_ENABLED" "$cdn_port" "$PROTOCOL" <<'PY'
 import sys
-dst, domain, subs, xhttp, allowed, cert, xlisten, xport, nginx, decoy, tls_port, h2_fe_be, download_port, h3_download, cdn_enabled, cdn_port = sys.argv[1:]
+dst, domain, subs, xhttp, allowed, cert, xlisten, xport, nginx, decoy, tls_port, h2_fe_be, download_port, h3_download, cdn_enabled, cdn_port, protocol = sys.argv[1:]
 tls_port = int(tls_port)
 cdn_port = int(cdn_port)
 download_port = int(download_port) if download_port and download_port != "0" else 0
+use_xhttp = protocol != "hysteria"
 if h2_fe_be == "1":
     h2_window = (
         "    tune.h2.fe.initial-window-size 1048576\n"
@@ -1092,7 +1174,7 @@ bind_ssl = "" if cdn_enabled == "1" else f"    bind :{tls_port} ssl crt {cert} a
 bind_cdn = f"\n    bind :{cdn_port}" if cdn_enabled == "1" else ""
 bind_h3 = ""
 quic_compat = ""
-if h3_download == "1":
+if h3_download == "1" and use_xhttp:
     bind_h3 = f"\n    bind quic4@0.0.0.0:{tls_port} ssl crt {cert} alpn h3"
     quic_compat = "    limited-quic\n"
 if cdn_enabled != "1" and download_port and download_port != tls_port:
@@ -1106,6 +1188,18 @@ else:
         f"    http-request redirect location https://%[hdr(host),field(1,:)]:{tls_port}%[capture.req.uri] "
         "unless { ssl_fc || is_acme }"
     )
+xhttp_acl = f"    acl is_xhttp path_beg {xhttp}\n" if use_xhttp else ""
+xhttp_silent = "    http-request set-log-level silent if is_xhttp\n" if use_xhttp else ""
+xhttp_use = "    use_backend be_xray if is_xhttp\n" if use_xhttp else ""
+be_xray = ""
+if use_xhttp:
+    be_xray = f"""
+backend be_xray
+    timeout server 1h
+    timeout tunnel 1h
+    option http-no-delay
+    server xray {xlisten}:{xport} proto h2
+"""
 cfg = f"""global
     log /dev/log local0 info
     log /dev/log local1 notice
@@ -1145,22 +1239,13 @@ frontend fe_tls
 
     acl is_cdn_origin dst_port {cdn_port}
     acl is_acme  path_beg /.well-known/acme-challenge/
-    acl is_xhttp path_beg {xhttp}
-    acl is_subs  path_beg {subs_dir}
-{acl_ok}    http-request set-log-level silent if is_xhttp
-    http-response set-header Strict-Transport-Security "max-age=31536000" unless is_cdn_origin
+{xhttp_acl}    acl is_subs  path_beg {subs_dir}
+{acl_ok}{xhttp_silent}    http-response set-header Strict-Transport-Security "max-age=31536000" unless is_cdn_origin
 
     use_backend be_subs if is_acme
-    use_backend be_xray if is_xhttp
-    {use_subs}
+{xhttp_use}    {use_subs}
     default_backend be_decoy
-
-backend be_xray
-    timeout server 1h
-    timeout tunnel 1h
-    option http-no-delay
-    server xray {xlisten}:{xport} proto h2
-
+{be_xray}
 backend be_subs
     server nginx {nginx} send-proxy
 
@@ -1171,7 +1256,7 @@ backend be_decoy
 with open(dst, "w", encoding="utf-8") as f:
     f.write(cfg)
 PY
-  if [[ "$XHTTP_H3_DOWNLOAD" == "1" ]]; then
+  if [[ "$h3_flag" == "1" ]]; then
     if [[ -z "$hap_bin" ]] || ! sudo "$hap_bin" -c -f /tmp/haproxy.cfg; then
       rm -f /tmp/haproxy.cfg
       _die "HAProxy не поддерживает или не принял QUIC bind. Нужна сборка HAProxy с HTTP/3/QUIC; текущий конфиг не установлен."
@@ -2156,3 +2241,8 @@ for host, expect in checks:
 sys.exit(0 if ok else 1)
 PY
 }
+
+# Optional PROTOCOL=hysteria helpers (install/config/link). Must be after _die / write_secrets / _wait_haproxy_port.
+# shellcheck source=/home/dim/xttp/protocol_hysteria.sh
+# shellcheck disable=SC1091
+source "${SCRIPT_DIR}/protocol_hysteria.sh"

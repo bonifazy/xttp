@@ -1,5 +1,11 @@
 ROLE="edge"
 
+# Client protocol on this VPS. Default xttp (VLESS+XHTTP). hysteria = Hysteria2 UDP :CLIENT_PORT.
+# hysteria: only ROLE=edge for now; TCP :CLIENT_PORT stays HAProxy+SearXNG, UDP is Hysteria.
+# DNS/AdGuard unchanged. CDN_ENABLED and XHTTP_H3_DOWNLOAD incompatible with hysteria.
+PROTOCOL="xttp"
+# PROTOCOL="hysteria"
+
 # DOMAIN_NAME="REGION.nerabotaet.com"
 # DOMAIN_NAME="REGION.newip.dev"
 
