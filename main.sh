@@ -50,6 +50,11 @@ if [[ "$ROLE" == "relay" ]]; then
   echo "EU_SERVER_PORT: $EU_SERVER_PORT"
 fi
 echo "CLIENT_PORT: $CLIENT_PORT"
+if [[ -n "${OPTIONAL_IP:-}" ]]; then
+  echo "OPTIONAL_IP (sendThrough): $OPTIONAL_IP"
+else
+  echo "OPTIONAL_IP: пусто (исходящий IP по умолчанию)"
+fi
 echo "WARP_ENABLED: ${WARP_ENABLED}"
 if [[ "$WARP_ENABLED" == "1" ]]; then
   echo "WARP_ENDPOINT: ${WARP_ENDPOINT}"

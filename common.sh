@@ -71,6 +71,8 @@ DOMAIN_NAME="${DOMAIN_NAME:-}"
 # SUBS_PATH из .env игнорируем: берём из secrets. main.sh генерирует, только если пусто.
 unset SUBS_PATH
 ALLOWED_IP="${ALLOWED_IP:-}"
+# Пусто — исходящий freedom без sendThrough. Иначе доп. IPv4 выхода (должен быть на интерфейсе).
+OPTIONAL_IP="${OPTIONAL_IP:-}"
 EU_SERVER_DOMAIN="${EU_SERVER_DOMAIN:-}"
 EU_SERVER_LINK="${EU_SERVER_LINK:-}"
 CLIENT_MODE="${CLIENT_MODE:-stream-up}"
@@ -226,6 +228,10 @@ fi
 
 if [[ -z "$DOMAIN_NAME" ]]; then
   _die "В .env пуст DOMAIN_NAME"
+fi
+if [[ -n "$OPTIONAL_IP" ]]; then
+  [[ "$OPTIONAL_IP" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] \
+    || _die "OPTIONAL_IP должен быть IPv4 (например 203.0.113.10). Сейчас: '${OPTIONAL_IP}'"
 fi
 
 # Wildcard-апекс: duba1e.newip.dev → newip.dev. Override: CERT_DOMAIN в .env.
@@ -874,7 +880,8 @@ write_xray_config() {
     "${ADGUARD_VIA_EU_PORT}" "${ADGUARD_VIA_EU_DEST}" \
     "$CDN_ENABLED" "$CDN_UPLINK_HTTP_METHOD" "$CDN_UPLINK_DATA_PLACEMENT" "$CDN_UPLINK_CHUNK_SIZE" \
     "$WARP_ENABLED" "$WARP_PRIVATE_KEY" "$WARP_ADDRESS" "$WARP_RESERVED" \
-    "$WARP_ENDPOINT" "$WARP_PUBLIC_KEY" "$WARP_MTU" "$WARP_DOMAINS" <<'PY'
+    "$WARP_ENDPOINT" "$WARP_PUBLIC_KEY" "$WARP_MTU" "$WARP_DOMAINS" \
+    "${OPTIONAL_IP:-}" <<'PY'
 import json, sys
 
 (
@@ -885,12 +892,14 @@ import json, sys
     cdn_enabled, cdn_uplink_method, cdn_data_placement, cdn_chunk_size,
     warp_enabled, warp_private_key, warp_address, warp_reserved,
     warp_endpoint, warp_public_key, warp_mtu, warp_domains,
+    optional_ip,
 ) = sys.argv[1:]
 xport = int(xport)
 eu_port = int(eu_port) if eu_port else 443
 ag_port = int(ag_port)
 via_eu_port = int(via_eu_port)
 warp_mtu = int(warp_mtu)
+optional_ip = (optional_ip or "").strip()
 
 
 def xhttp_settings(path, mode, cdn=False):
@@ -950,11 +959,16 @@ sniff = {
 }
 
 direct = {"protocol": "freedom", "tag": "direct"}
+if optional_ip:
+    # Dual-IP: egress via secondary address; clients still dial primary (DNS).
+    direct["settings"] = {"domainStrategy": "UseIPv4"}
+    direct["streamSettings"] = {"sockopt": {"domainStrategy": "UseIPv4"}}
+    direct["sendThrough"] = optional_ip
 block = {"protocol": "blackhole", "tag": "block"}
 dns = {
-    "servers": [{"address": ag_addr, "port": ag_port}],
-    "queryStrategy": "UseIPv4",
-    "disableFallbackIfMatch": True,
+  "servers": [{"address": ag_addr, "port": ag_port}],
+  "queryStrategy": "UseIPv4",
+  "disableFallbackIfMatch": True,
 }
 
 inbound = {
