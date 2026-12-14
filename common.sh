@@ -958,11 +958,9 @@ sniff = {
     "routeOnly": True,
 }
 
-direct = {"protocol": "freedom", "tag": "direct"}
+# ForceIPv4: не уходить с IPv6 ноды мимо geoip-правил. OPTIONAL_IP → sendThrough.
+direct = {"protocol": "freedom", "tag": "direct", "settings": {"domainStrategy": "ForceIPv4"}}
 if optional_ip:
-    # Dual-IP: egress via secondary address; clients still dial primary (DNS).
-    direct["settings"] = {"domainStrategy": "UseIPv4"}
-    direct["streamSettings"] = {"sockopt": {"domainStrategy": "UseIPv4"}}
     direct["sendThrough"] = optional_ip
 block = {"protocol": "blackhole", "tag": "block"}
 dns = {
@@ -1069,7 +1067,7 @@ if role == "relay":
     })
     if own_direct:
         rules.append({"type": "field", "domain": own_direct, "outboundTag": "direct"})
-    rules.append({"type": "field", "domain": ["geosite:category-ru", "regexp:.*\\.ru$", "regexp:.*\\.su$", "domain:xn--p1ai"], "outboundTag": "direct"})
+    rules.append({"type": "field", "domain": ["geosite:category-ru", "geosite:category-ip-geo-detect", "regexp:.*\\.ru$", "regexp:.*\\.su$", "domain:xn--p1ai"], "outboundTag": "direct"})
     # WARP: не шлём geoip:ru в direct — Instagram/CDN с «российским» IP иначе обойдёт туннель.
     if use_warp:
         rules.append({"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"})
@@ -1090,7 +1088,7 @@ else:
     if role == "edge" and warp_enabled == "1":
         outbounds.append(warp_outbound())
         rules.append({"type": "field", "domain": warp_domain_list(), "outboundTag": "warp"})
-        ru_warp = ["geosite:category-ru", "regexp:.*\\.ru$", "regexp:.*\\.su$", "domain:xn--p1ai"]
+        ru_warp = ["geosite:category-ru", "geosite:category-ip-geo-detect", "regexp:.*\\.ru$", "regexp:.*\\.su$", "domain:xn--p1ai"]
         rules.append({"type": "field", "domain": ru_warp, "outboundTag": "warp"})
         rules.append({"type": "field", "ip": ["geoip:ru"], "outboundTag": "warp"})
 
@@ -1100,7 +1098,7 @@ cfg = {
     "inbounds": inbounds,
     "outbounds": outbounds,
     "routing": {
-        "domainStrategy": "IPIfNonMatch",
+        "domainStrategy": "IPOnDemand",
         "rules": rules,
     },
 }
