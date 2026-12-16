@@ -8,6 +8,8 @@ WORK_DIR="${SCRIPT_DIR}/.warp-work"
 SECRETS_FILE="${SCRIPT_DIR}/.warp_secrets"
 WGCF_VERSION="2.3.1"
 CHECKSUMS_SHA256="15ab012ba30009ca2183483b246fc3b805318a91be9f35db89dfd85e7ca635ad"
+# Принятие условий Cloudflare WARP для wgcf register --accept-tos (без интерактивного вопроса).
+WARP_ACCEPT_TOS=1
 
 fail() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 
@@ -62,9 +64,8 @@ chmod 700 "$asset"
 if [[ ! -f wgcf-account.toml ]]; then
   [[ ! -f "$SECRETS_FILE" ]] || fail "есть .warp_secrets, но потерян .warp-work/wgcf-account.toml; восстановите регистрацию вручную, чтобы не заменить действующий профиль"
   printf '%s\n' "Будет создана отдельная бесплатная регистрация Cloudflare WARP для этого VPS."
-  printf '%s' "wgcf неофициальный клиент Cloudflare; регистрация требует принятия условий WARP. Продолжить? [y/N] "
-  read -r answer
-  [[ "$answer" == "y" || "$answer" == "Y" ]] || fail "регистрация отменена"
+  printf '%s\n' "wgcf — неофициальный клиент; WARP_ACCEPT_TOS=${WARP_ACCEPT_TOS}: принимаю условия Cloudflare WARP (--accept-tos)."
+  [[ "$WARP_ACCEPT_TOS" == "1" ]] || fail "WARP_ACCEPT_TOS должен быть 1 для регистрации"
   "./${asset}" register --accept-tos
 fi
 
