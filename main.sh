@@ -214,6 +214,9 @@ if [[ "$PROTOCOL" == "hysteria" ]]; then
     | grep -v '^$' || true)"
   printf '%s\n' "$current" | grep -v '^$' | sudo crontab - || true
   install_client_rotation_cron 5 0
+  if [[ "$ROLE" == "edge" ]]; then
+    add_cron "7 * * * * ${SCRIPT_DIR}/watch_subs_fetch.sh >> ${SCRIPT_DIR}/logs/watch_subs_fetch.log 2>&1" "watch_subs_fetch.sh"
+  fi
 
   assert_hysteria_frontend
   echo ""
@@ -322,6 +325,14 @@ else
     | grep -v '^$' || true)"
   printf '%s\n' "$current" | grep -v '^$' | sudo crontab - || true
   echo "Cron ротации клиента снят (ROLE=${ROLE}, hop не ротируем)"
+fi
+# edge: час без успешного update_subs_link → xttp→hysteria (см. watch_subs_fetch.sh).
+if [[ "$ROLE" == "edge" ]]; then
+  add_cron "7 * * * * ${SCRIPT_DIR}/watch_subs_fetch.sh >> ${SCRIPT_DIR}/logs/watch_subs_fetch.log 2>&1" "watch_subs_fetch.sh"
+else
+  current="$(sudo crontab -l 2>/dev/null || true)"
+  current="$(printf '%s\n' "$current" | grep -vF "watch_subs_fetch.sh" | grep -v '^$' || true)"
+  printf '%s\n' "$current" | grep -v '^$' | sudo crontab - || true
 fi
 
 assert_role_frontends
