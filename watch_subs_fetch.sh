@@ -139,8 +139,18 @@ text = p.read_text(encoding="utf-8")
 new, n = re.subn(r"(?m)^(\s*PROTOCOL\s*=\s*)[\"']?xttp[\"']?", r'\1"hysteria"', text, count=1)
 if n != 1:
     raise SystemExit(f"failed to replace PROTOCOL=xttp in {p} (matches={n})")
+
+def force_assign(src: str, key: str, value: str) -> str:
+    pat = re.compile(rf"(?m)^(\s*{re.escape(key)}\s*=\s*).*$")
+    line = f'{key}={value}'
+    if pat.search(src):
+        return pat.sub(rf"\1{value}", src, count=1)
+    return src.rstrip() + "\n" + line + "\n"
+
+for key, value in (("CLIENT_PORT", "443"), ("XHTTP_H3_DOWNLOAD", "0"), ("WARP_ENABLED", "0")):
+    new = force_assign(new, key, value)
 p.write_text(new, encoding="utf-8")
-print(f"updated {p}: PROTOCOL=hysteria")
+print(f"updated {p}: PROTOCOL=hysteria CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 WARP_ENABLED=0")
 PY
 chown "${PROJECT_USER}:${PROJECT_USER}" "${SCRIPT_DIR}/.env" 2>/dev/null || true
 
