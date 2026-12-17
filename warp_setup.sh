@@ -19,11 +19,12 @@ fail() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 # .env is a trusted shell config used by the project.
 # shellcheck disable=SC1090
 source "$ENV_FILE"
-if [[ "${WARP_ENABLED:-0}" == "0" ]]; then
-  printf 'WARP_ENABLED=0: пропускаю регистрацию и настройку WARP/wgcf. VPS не изменён.\n'
+WARP="${WARP:-0}"
+if [[ "$WARP" == "0" ]]; then
+  printf 'WARP=0: пропускаю регистрацию и настройку WARP/wgcf. VPS не изменён.\n'
   exit 0
 fi
-[[ "${WARP_ENABLED:-}" == "1" ]] || fail "укажите WARP_ENABLED=0 или WARP_ENABLED=1 в .env"
+[[ "$WARP" == "1" ]] || fail "укажите WARP=0 или WARP=1 в .env"
 [[ "${ROLE:-}" == "edge" || "${ROLE:-}" == "relay" || "${ROLE:-}" == "backbone" ]] || fail "WARP outbound поддерживается на ROLE=edge, relay или backbone"
 if [[ -z "${WARP_ENDPOINT:-}" ]]; then
   if [[ "$ROLE" == "edge" || "$ROLE" == "backbone" ]]; then

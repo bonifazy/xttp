@@ -94,7 +94,7 @@ CDN_UPLINK_CHUNK_SIZE="${CDN_UPLINK_CHUNK_SIZE:-512}"
 CDN_PREFIX_URL="${CDN_PREFIX_URL:-https://tech.cdn.yandex.net/prefixes/yc.json}"
 ACME_EMAIL="${ACME_EMAIL:-}"
 XHTTP_H3_DOWNLOAD="${XHTTP_H3_DOWNLOAD:-0}"
-WARP_ENABLED="${WARP_ENABLED:-0}"
+WARP="${WARP:-0}"
 WARP_PRIVATE_KEY="${WARP_PRIVATE_KEY:-}"
 WARP_ADDRESS="${WARP_ADDRESS:-}"
 WARP_RESERVED="${WARP_RESERVED:-}"
@@ -197,7 +197,11 @@ esac
 if [[ "$PROTOCOL" == "hysteria" ]]; then
   [[ "$ROLE" == "edge" ]] || _die "PROTOCOL=hysteria пока только для ROLE=edge (клиентский выход с VPS)"
   [[ "$CDN_ENABLED" == "0" ]] || _die "PROTOCOL=hysteria несовместим с CDN_ENABLED=1"
-  [[ "$XHTTP_H3_DOWNLOAD" == "0" ]] || _die "PROTOCOL=hysteria занимает UDP :CLIENT_PORT — выключите XHTTP_H3_DOWNLOAD"
+  # Hysteria занимает UDP :CLIENT_PORT — H3 download на том же порту невозможен.
+  if [[ "$XHTTP_H3_DOWNLOAD" != "0" ]]; then
+    XHTTP_H3_DOWNLOAD=0
+    echo "PROTOCOL=hysteria: XHTTP_H3_DOWNLOAD → 0 (UDP :CLIENT_PORT у Hysteria)"
+  fi
 fi
 
 case "$CDN_ENABLED" in
@@ -228,14 +232,14 @@ esac
 if [[ "$XHTTP_H3_DOWNLOAD" == "1" && "$ROLE" == "backbone" ]]; then
   _die "XHTTP_H3_DOWNLOAD применяется только к ROLE=relay или ROLE=edge; backbone принимает hop по TCP."
 fi
-case "$WARP_ENABLED" in
+case "$WARP" in
   0|1) ;;
-  *) _die "WARP_ENABLED должен быть 0 или 1. Сейчас: '${WARP_ENABLED}'" ;;
+  *) _die "WARP должен быть 0 или 1. Сейчас: '${WARP}'" ;;
 esac
-if [[ "$WARP_ENABLED" == "1" ]]; then
-  [[ "$ROLE" == "edge" || "$ROLE" == "relay" || "$ROLE" == "backbone" ]] || _die "WARP_ENABLED поддерживается для ROLE=edge, relay или backbone"
-  [[ -n "$WARP_PRIVATE_KEY" && -n "$WARP_ADDRESS" ]] || _die "WARP_ENABLED=1 требует WARP_PRIVATE_KEY и WARP_ADDRESS из WARP WireGuard-профиля"
-  # WARP_DOMAINS опционален на всех ролях: RU_* всё равно в warp при WARP_ENABLED=1.
+if [[ "$WARP" == "1" ]]; then
+  [[ "$ROLE" == "edge" || "$ROLE" == "relay" || "$ROLE" == "backbone" ]] || _die "WARP поддерживается для ROLE=edge, relay или backbone"
+  [[ -n "$WARP_PRIVATE_KEY" && -n "$WARP_ADDRESS" ]] || _die "WARP=1 требует WARP_PRIVATE_KEY и WARP_ADDRESS из WARP WireGuard-профиля"
+  # WARP_DOMAINS опционален на всех ролях: RU_* всё равно в warp при WARP=1.
   [[ "$WARP_MTU" =~ ^[0-9]+$ ]] && [[ "$WARP_MTU" -ge 576 && "$WARP_MTU" -le 1420 ]] || _die "WARP_MTU должен быть числом от 576 до 1420"
   if [[ -n "$WARP_RESERVED" && ! "$WARP_RESERVED" =~ ^[0-9]+,[0-9]+,[0-9]+$ ]]; then
     _die "WARP_RESERVED должен быть пустым или тремя числами через запятую (например 1,2,3)"
@@ -330,8 +334,8 @@ resolve_tmp_certificate_domain() {
   echo "CERT_DOMAIN по SAN сертификата из /tmp: ${CERT_DOMAIN} (DOMAIN_NAME=${DOMAIN_NAME})"
 }
 
-if [[ "$ROLE" == "relay" && -z "$EU_SERVER_LINK" && "$WARP_ENABLED" != "1" ]]; then
-  _die "ROLE=relay требует EU_SERVER_LINK в .env или WARP_ENABLED=1 (без backbone)"
+if [[ "$ROLE" == "relay" && -z "$EU_SERVER_LINK" && "$WARP" != "1" ]]; then
+  _die "ROLE=relay требует EU_SERVER_LINK в .env или WARP=1 (без backbone)"
 fi
 
 if [[ ! "$EU_SERVER_PORT" =~ ^[0-9]+$ ]] || [[ "$EU_SERVER_PORT" -lt 1 || "$EU_SERVER_PORT" -gt 65535 ]]; then
@@ -955,7 +959,7 @@ write_xray_config() {
     echo "write_xray_config: нет XHTTP_PATH" >&2
     return 1
   fi
-  if [[ "$ROLE" == "relay" && ( "$WARP_ENABLED" != "1" || -n "${EU_SERVER_LINK:-}" ) ]]; then
+  if [[ "$ROLE" == "relay" && ( "$WARP" != "1" || -n "${EU_SERVER_LINK:-}" ) ]]; then
     if [[ -z "$eu_uuid" ]]; then
       echo "write_xray_config: нет EU_UUID" >&2
       return 1
@@ -976,7 +980,7 @@ write_xray_config() {
     "${ADGUARD_DNS_ADDR}" "${ADGUARD_DNS_PORT}" \
     "${ADGUARD_VIA_EU_PORT}" "${ADGUARD_VIA_EU_DEST}" \
     "$CDN_ENABLED" "$CDN_UPLINK_HTTP_METHOD" "$CDN_UPLINK_DATA_PLACEMENT" "$CDN_UPLINK_CHUNK_SIZE" \
-    "$WARP_ENABLED" "$WARP_PRIVATE_KEY" "$WARP_ADDRESS" "$WARP_RESERVED" \
+    "$WARP" "$WARP_PRIVATE_KEY" "$WARP_ADDRESS" "$WARP_RESERVED" \
     "$WARP_ENDPOINT" "$WARP_PUBLIC_KEY" "$WARP_MTU" "$WARP_DOMAINS" \
     "${OPTIONAL_IP:-}" \
     "${TELEMT_EU_UUID:-}" "${TELEMT_EU_HOST:-}" "${TELEMT_EU_PORT:-}" "${TELEMT_EU_SNI:-}" \
@@ -1103,7 +1107,7 @@ if role == "relay":
     use_warp = warp_enabled == "1"
     use_eu = bool(eu_uuid) and bool(eu_xhttp_path)
     if not use_warp and not use_eu:
-        raise SystemExit("relay: нужен EU hop или WARP_ENABLED=1")
+        raise SystemExit("relay: нужен EU hop или WARP=1")
     eu = {
         "tag": "eu",
         "protocol": "vless",

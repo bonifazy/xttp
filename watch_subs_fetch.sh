@@ -147,10 +147,10 @@ def force_assign(src: str, key: str, value: str) -> str:
         return pat.sub(rf"\1{value}", src, count=1)
     return src.rstrip() + "\n" + line + "\n"
 
-for key, value in (("CLIENT_PORT", "443"), ("XHTTP_H3_DOWNLOAD", "0"), ("WARP_ENABLED", "0")):
+for key, value in (("CLIENT_PORT", "443"), ("XHTTP_H3_DOWNLOAD", "0")):
     new = force_assign(new, key, value)
 p.write_text(new, encoding="utf-8")
-print(f"updated {p}: PROTOCOL=hysteria CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 WARP_ENABLED=0")
+print(f"updated {p}: PROTOCOL=hysteria CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 (WARP unchanged)")
 PY
 chown "${PROJECT_USER}:${PROJECT_USER}" "${SCRIPT_DIR}/.env" 2>/dev/null || true
 

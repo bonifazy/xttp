@@ -7,12 +7,13 @@
 #      При паре в /tmp CERT_DOMAIN определяется по SAN сертификата, который
 #      обязан покрывать DOMAIN_NAME; пара копируется в /etc/ssl/<CERT_DOMAIN>.
 #   3. DNS DOMAIN_NAME смотрит на этот VPS
-#   4. ROLE=relay: EU_SERVER_LINK = hop backbone, или WARP_ENABLED=1 без hop
+#   4. ROLE=relay: EU_SERVER_LINK = hop backbone, или WARP=1 без hop
 #      (YouTube/список в WARP_DOMAINS через WARP). SUBS_PATH из secrets.
 #
 # Идемпотентно: .xttp_secrets не перезаписывает. Конфиги собирает заново.
 # PROTOCOL=xttp: ROLE=relay/edge — XHTTP; backbone — hop packet-up.
 # PROTOCOL=hysteria: ROLE=edge — Hysteria2 UDP :CLIENT_PORT; TCP — HAProxy+SearXNG.
+#   WARP=1 → Hysteria ACL RU_* → Xray SOCKS → WireGuard WARP; WARP=0 → RU_* reject.
 # Xray: официальный ELF XTLS из xray-core/xray-linux-* (на Mac: ./build_xray_release.sh).
 set -euo pipefail
 
@@ -55,8 +56,8 @@ if [[ -n "${OPTIONAL_IP:-}" ]]; then
 else
   echo "OPTIONAL_IP: пусто (исходящий IP по умолчанию)"
 fi
-echo "WARP_ENABLED: ${WARP_ENABLED}"
-if [[ "$WARP_ENABLED" == "1" ]]; then
+echo "WARP: ${WARP}"
+if [[ "$WARP" == "1" ]]; then
   echo "WARP_ENDPOINT: ${WARP_ENDPOINT}"
   echo "WARP_DOMAINS: ${WARP_DOMAINS}"
 fi
@@ -160,7 +161,12 @@ add_cron() {
 }
 
 if [[ "$PROTOCOL" == "hysteria" ]]; then
-  echo "PROTOCOL=hysteria — клиентский туннель Hysteria2, TCP-сайт без Xray inbound"
+  echo "PROTOCOL=hysteria — клиентский туннель Hysteria2; TCP — HAProxy+SearXNG"
+  if [[ "$WARP" == "1" ]]; then
+    echo "WARP=1 — RU_* (+ WARP_DOMAINS) через Xray SOCKS → WireGuard WARP"
+  else
+    echo "WARP=0 — RU_* reject в Hysteria ACL"
+  fi
   ensure_hysteria_secrets
   write_secrets
   LINK_FILE="/var/www/html/${SUBS_PATH}/update_subs_link"
@@ -192,10 +198,22 @@ if [[ "$PROTOCOL" == "hysteria" ]]; then
   sudo systemctl status haproxy --no-pager
   echo ""
 
-  # Xray не нужен для клиентского hysteria на edge — останавливаем, если был.
-  if systemctl list-unit-files xray.service >/dev/null 2>&1; then
-    sudo systemctl disable --now xray 2>/dev/null || true
-    echo "xray.service остановлен (PROTOCOL=hysteria)"
+  if [[ "$WARP" == "1" ]]; then
+    echo "Xray WARP-SOCKS sidecar для Hysteria ACL"
+    install_xray
+    backup_if_exists "$XRAY_CONFIG" xray_config.json
+    write_hysteria_warp_xray_config
+    sudo systemctl daemon-reload
+    sudo systemctl enable xray
+    restart_xray
+    sudo systemctl status xray --no-pager
+    echo ""
+  else
+    # Без WARP публичный/полный Xray для hysteria не нужен.
+    if systemctl list-unit-files xray.service >/dev/null 2>&1; then
+      sudo systemctl disable --now xray 2>/dev/null || true
+      echo "xray.service остановлен (PROTOCOL=hysteria, WARP=0)"
+    fi
   fi
 
   echo "systemctl enable --now / restart hysteria"
@@ -233,7 +251,8 @@ if [[ "$PROTOCOL" == "hysteria" ]]; then
     echo "Cron Ubuntu (sudo crontab -e) для watch_subs_fetch — раз в час:"
     echo "7 * * * * ${SCRIPT_DIR}/watch_subs_fetch.sh >> ${SCRIPT_DIR}/logs/watch_subs_fetch.log 2>&1"
     echo "Нужны: chmod +x ${SCRIPT_DIR}/watch_subs_fetch.sh; mkdir -p ${SCRIPT_DIR}/logs"
-    echo "Логика: час без nginx 200 на update_subs_link + PROTOCOL=xttp → hysteria + CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 WARP_ENABLED=0 + ./main.sh"
+    echo "Логика: час без nginx 200 на update_subs_link + PROTOCOL=xttp → hysteria + CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 + ./main.sh"
+    echo "WARP не трогаем: при 1 RU_* идут через WARP (Hysteria ACL → Xray SOCKS)."
     echo ""
   fi
   assert_adguard_dns_split
@@ -262,7 +281,7 @@ fi
 # ROLE=relay: hop из EU_SERVER_LINK, если выход не один WARP.
 if [[ "$ROLE" == "relay" ]]; then
   echo ""
-  if [[ "$WARP_ENABLED" == "1" && -z "${EU_SERVER_LINK:-}" ]]; then
+  if [[ "$WARP" == "1" && -z "${EU_SERVER_LINK:-}" ]]; then
     echo "EU hop: нет — зарубежный выход WARP, домены WARP_DOMAINS → warp"
   else
     resolve_relay_eu_uuid
@@ -357,7 +376,8 @@ if [[ "$ROLE" == "edge" ]]; then
   echo "Cron Ubuntu (sudo crontab -e) для watch_subs_fetch — раз в час:"
   echo "7 * * * * ${SCRIPT_DIR}/watch_subs_fetch.sh >> ${SCRIPT_DIR}/logs/watch_subs_fetch.log 2>&1"
   echo "Нужны: chmod +x ${SCRIPT_DIR}/watch_subs_fetch.sh; mkdir -p ${SCRIPT_DIR}/logs"
-  echo "Логика: час без nginx 200 на update_subs_link + PROTOCOL=xttp → hysteria + CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 WARP_ENABLED=0 + ./main.sh"
+  echo "Логика: час без nginx 200 на update_subs_link + PROTOCOL=xttp → hysteria + CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 + ./main.sh"
+  echo "WARP не трогаем: при 1 RU_* идут через WARP (Hysteria ACL → Xray SOCKS)."
   echo ""
 fi
 assert_adguard_dns_split
