@@ -229,6 +229,13 @@ if [[ "$PROTOCOL" == "hysteria" ]]; then
   echo "Тест с локального компьютера:"
   echo "curl -fsS '${subs_url}'"
   echo ""
+  if [[ "$ROLE" == "edge" ]]; then
+    echo "Cron Ubuntu (sudo crontab -e) для watch_subs_fetch — раз в час:"
+    echo "7 * * * * ${SCRIPT_DIR}/watch_subs_fetch.sh >> ${SCRIPT_DIR}/logs/watch_subs_fetch.log 2>&1"
+    echo "Нужны: chmod +x ${SCRIPT_DIR}/watch_subs_fetch.sh; mkdir -p ${SCRIPT_DIR}/logs"
+    echo "Логика: час без nginx 200 на update_subs_link + PROTOCOL=xttp → hysteria + CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 WARP_ENABLED=0 + ./main.sh"
+    echo ""
+  fi
   assert_adguard_dns_split
   exit 0
 fi
@@ -346,4 +353,11 @@ echo ""
 echo "Тест с локального компьютера:"
 echo "curl -fsS '${subs_url}'"
 echo ""
+if [[ "$ROLE" == "edge" ]]; then
+  echo "Cron Ubuntu (sudo crontab -e) для watch_subs_fetch — раз в час:"
+  echo "7 * * * * ${SCRIPT_DIR}/watch_subs_fetch.sh >> ${SCRIPT_DIR}/logs/watch_subs_fetch.log 2>&1"
+  echo "Нужны: chmod +x ${SCRIPT_DIR}/watch_subs_fetch.sh; mkdir -p ${SCRIPT_DIR}/logs"
+  echo "Логика: час без nginx 200 на update_subs_link + PROTOCOL=xttp → hysteria + CLIENT_PORT=443 XHTTP_H3_DOWNLOAD=0 WARP_ENABLED=0 + ./main.sh"
+  echo ""
+fi
 assert_adguard_dns_split
