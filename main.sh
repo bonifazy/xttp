@@ -61,12 +61,12 @@ if [[ "$WARP_ENABLED" == "1" ]]; then
   echo "WARP_DOMAINS: ${WARP_DOMAINS}"
 fi
 if [[ "$CDN_ENABLED" == "1" ]]; then
-  echo "CDN: HTTP origin :${CDN_ORIGIN_PORT}, uplink=${CDN_UPLINK_HTTP_METHOD}/${CDN_UPLINK_DATA_PLACEMENT} (${CDN_UPLINK_CHUNK_SIZE} B)"
+  echo "CDN: HTTP origin :${CDN_ORIGIN_PORT}, uplink=${CDN_UPLINK_HTTP_METHOD}/${CDN_UPLINK_DATA_PLACEMENT} (${CDN_UPLINK_CHUNK_SIZE} B), XHTTP=packet-up (auto)"
 fi
 if [[ "$PROTOCOL" == "xttp" && ( "$ROLE" == "relay" || "$ROLE" == "edge" ) ]]; then
   echo "DOWNLOAD_PORT: ${DOWNLOAD_LISTEN:-0}"
   echo "XHTTP_H3_DOWNLOAD: ${XHTTP_H3_DOWNLOAD}"
-  echo "CLIENT_MODE: $CLIENT_MODE"
+  echo "XHTTP_MODE: $XHTTP_MODE  CLIENT_MODE: $CLIENT_MODE"
 fi
 if [[ "$ROLE" == "relay" || "$ROLE" == "backbone" ]]; then
   echo "EU_XHTTP_MODE: $EU_XHTTP_MODE"
@@ -259,6 +259,9 @@ if [[ "$ROLE" == "relay" ]]; then
     write_secrets
     echo "EU_UUID: $EU_UUID"
     echo "EU outbound: ${EU_SERVER_DOMAIN}:${EU_SERVER_PORT} sni=${EU_SNI} path=${EU_XHTTP_PATH} mode=${EU_XHTTP_MODE}"
+  fi
+  if [[ "$TELEMT_WEB_ENABLED" == "1" && -n "${TELEMT_WEB_XHTTP_LINK:-}" ]]; then
+    apply_telemt_web_xhttp_link || exit 1
   fi
 fi
 

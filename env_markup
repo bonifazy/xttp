@@ -1,8 +1,5 @@
 ROLE="edge"
 
-# Client protocol on this VPS. Default xttp (VLESS+XHTTP). hysteria = Hysteria2 UDP :CLIENT_PORT.
-# hysteria: only ROLE=edge for now; TCP :CLIENT_PORT stays HAProxy+SearXNG, UDP is Hysteria.
-# DNS/AdGuard unchanged. CDN_ENABLED and XHTTP_H3_DOWNLOAD incompatible with hysteria.
 PROTOCOL="xttp"
 # PROTOCOL="hysteria"
 
@@ -12,8 +9,7 @@ PROTOCOL="xttp"
 ALLOWED_IP="31.148.6.240 62.113.113.93 91.212.150.50 93.183.92.89 178.159.94.30 91.201.112.87"
 
 # Extra IPv4 for Xray freedom sendThrough (xttp). Empty = default route / primary IP.
-# Dual-IP node: clients hit primary (DNS), internet egress via OPTIONAL_IP (must be up on the NIC).
-# OPTIONAL_IP="203.0.113.10"
+# OPTIONAL_IP=""
 
 CLIENT_PORT=443
 # if you use CDN, set download port: 0.
@@ -22,9 +18,10 @@ DOWNLOAD_PORT=0
 # Split tunneling XHTTP: uplink TCP CLIENT_PORT, downlink HTTP/3 UDP CLIENT_PORT.
 # Turn on only if QUIC supported by HAProxy.
 XHTTP_H3_DOWNLOAD=0
-
-# If CDN_ENABLED=1, project auto set-up mode to packet-up.
-CLIENT_MODE="stream-up"
+# XHTTP mode: всегда stream-up. CLIENT_MODE в .env нет.
+# CDN_ENABLED=1 → автоматически packet-up (CLIENT_MODE + XHTTP_MODE + ссылка подписки).
+# CDN_ENABLED=0
+# CDN_ORIGIN_PORT=18081
 
 # *** Specific settings! ***
 
@@ -38,9 +35,20 @@ EU_SERVER_DOMAIN="EUR_REGION.nerabotaet.com"
 # current role 'relay': EU_SERVER_LINK port
 EU_SERVER_PORT=443
 
-# ROLE=edge|relay: WARP_ENABLED=1 → `./warp_setup.sh` (профиль в .warp_secrets). 0 — не трогать.
-# Relay: WARP_DOMAINS → WARP. Остальное — EU hop, либо весь зарубежный выход в WARP без hop.
-# Edge + WARP: WARP_DOMAINS, *.ru/.su/.рф и geoip:ru → WARP; остальное direct с VPS.
+# Telegram WebProxy (telemt) на том же :443: Host *.newip.dev → TELEMT_WEB_BACKEND.
+# Прямой AWG/LAN: BACKEND=10.10.10.1:18080. Через VLESS+XHTTP: локальный dokodemo + ссылка edge.
+# TELEMT_WEB_ENABLED=1
+# TELEMT_WEB_BACKEND="127.0.0.1:18080"
+# TELEMT_WEB_HOST_SUFFIX=".newip.dev"
+# TELEMT_WEB_XHTTP_LINK="vless://...@latvia.newip.dev:8443?..."
+# TELEMT_WEB_REMOTE="127.0.0.1:18080"
+# HAPROXY_EXTRA_CERTS="/etc/haproxy/certs/newip.dev.pem"
+
+# ROLE=edge|relay|backbone: WARP_ENABLED=1 → `./warp_setup.sh` (профиль в .warp_secrets). 0 — не трогать.
+# Все роли одинаково для RU_* (*.ru/.su/.рф, category-ru, geoip:ru):
+#   WARP=1 → RU_* через WARP; непустой WARP_DOMAINS дополнительно туда же.
+#   WARP=0 → RU_* в block (как bittorrent).
+# Relay: остальной зарубежный выход — EU hop, либо весь foreign в WARP без hop.
 WARP_ENABLED=0
 # Пин colo. Пустой WARP_ENDPOINT → по ROLE: edge=Москва DME, relay=HEL.
 # WARP_ENDPOINT_EDGE=162.159.195.1:2408

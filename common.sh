@@ -50,7 +50,7 @@ DOWNLOAD_PORT="${DOWNLOAD_PORT:-}"
 DOWNLOAD_HOST="${DOWNLOAD_HOST:-}"
 DOWNLOAD_LISTEN=""
 # Inbound XHTTP на всех ролях принимает любой режим клиента.
-XHTTP_MODE="auto"
+XHTTP_MODE="stream-up"
 # Hop relay→backbone: packet-up (короткие POST). Не Vision: он только с TCP/stream-one.
 EU_XHTTP_MODE="${EU_XHTTP_MODE:-packet-up}"
 XRAY_XHTTP_LISTEN="127.0.0.1"
@@ -75,7 +75,17 @@ ALLOWED_IP="${ALLOWED_IP:-}"
 OPTIONAL_IP="${OPTIONAL_IP:-}"
 EU_SERVER_DOMAIN="${EU_SERVER_DOMAIN:-}"
 EU_SERVER_LINK="${EU_SERVER_LINK:-}"
-CLIENT_MODE="${CLIENT_MODE:-stream-up}"
+# Telegram WebProxy (telemt): Host *.newip.dev → TELEMT_WEB_BACKEND.
+# Прямой backend (AWG/LAN) или локальный dokodemo + TELEMT_WEB_XHTTP_LINK (VLESS+XHTTP на EU).
+TELEMT_WEB_ENABLED="${TELEMT_WEB_ENABLED:-0}"
+TELEMT_WEB_BACKEND="${TELEMT_WEB_BACKEND:-10.10.10.1:18080}"
+TELEMT_WEB_HOST_SUFFIX="${TELEMT_WEB_HOST_SUFFIX:-.newip.dev}"
+TELEMT_WEB_XHTTP_LINK="${TELEMT_WEB_XHTTP_LINK:-}"
+# Куда на EU стучится freedom после XHTTP (telemt listen).
+TELEMT_WEB_REMOTE="${TELEMT_WEB_REMOTE:-127.0.0.1:18080}"
+HAPROXY_EXTRA_CERTS="${HAPROXY_EXTRA_CERTS:-}"
+# Клиентский XHTTP mode не из .env: stream-up; при CDN_ENABLED=1 ниже автоматом packet-up.
+CLIENT_MODE="stream-up"
 CDN_ENABLED="${CDN_ENABLED:-0}"
 CDN_ORIGIN_PORT="${CDN_ORIGIN_PORT:-18081}"
 CDN_UPLINK_HTTP_METHOD="${CDN_UPLINK_HTTP_METHOD:-GET}"
@@ -95,7 +105,7 @@ if grep -qE '^[[:space:]]*WARP_ENDPOINT=' "${SCRIPT_DIR}/.env"; then
   _WARP_ENDPOINT_FROM_ENV="${WARP_ENDPOINT:-}"
 fi
 if [[ -z "${WARP_ENDPOINT:-}" ]]; then
-  if [[ "$ROLE" == "edge" ]]; then
+  if [[ "$ROLE" == "edge" || "$ROLE" == "backbone" ]]; then
     WARP_ENDPOINT="$WARP_ENDPOINT_EDGE"
   elif [[ "$ROLE" == "relay" ]]; then
     WARP_ENDPOINT="$WARP_ENDPOINT_RELAY"
@@ -104,7 +114,10 @@ fi
 WARP_ENDPOINT="${WARP_ENDPOINT:-engage.cloudflareclient.com:2408}"
 WARP_PUBLIC_KEY="${WARP_PUBLIC_KEY:-bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=}"
 WARP_MTU="${WARP_MTU:-1280}"
-WARP_DOMAINS="${WARP_DOMAINS:-instagram.com,cdninstagram.com,fbcdn.net,ig.me,strava.com,strava-cdn.com,stravausercontent.com}"
+# Пустой WARP_DOMAINS="" в .env сохраняем (только RU_*). Нет ключа — дефолт IG/Strava.
+if ! grep -qE '^[[:space:]]*WARP_DOMAINS=' "${SCRIPT_DIR}/.env" 2>/dev/null; then
+  WARP_DOMAINS="${WARP_DOMAINS:-instagram.com,cdninstagram.com,fbcdn.net,ig.me,strava.com,strava-cdn.com,stravausercontent.com}"
+fi
 EU_SNI="${EU_SERVER_DOMAIN}"
 EU_XHTTP_PATH="${EU_XHTTP_PATH:-}"
 
@@ -120,7 +133,7 @@ fi
 # Пин из .env важнее endpoint, который записал wgcf.
 if [[ -n "${_WARP_ENDPOINT_FROM_ENV:-}" ]]; then
   WARP_ENDPOINT="${_WARP_ENDPOINT_FROM_ENV}"
-elif [[ "$ROLE" == "edge" ]]; then
+elif [[ "$ROLE" == "edge" || "$ROLE" == "backbone" ]]; then
   WARP_ENDPOINT="$WARP_ENDPOINT_EDGE"
 elif [[ "$ROLE" == "relay" ]]; then
   WARP_ENDPOINT="$WARP_ENDPOINT_RELAY"
@@ -203,7 +216,10 @@ if [[ "$CDN_ENABLED" == "1" ]]; then
     || _die "CDN_ORIGIN_PORT должен быть 1-65535"
   [[ "$CDN_UPLINK_CHUNK_SIZE" =~ ^[0-9]+$ ]] && [[ "$CDN_UPLINK_CHUNK_SIZE" -ge 64 && "$CDN_UPLINK_CHUNK_SIZE" -le 2048 ]] \
     || _die "CDN_UPLINK_CHUNK_SIZE должен быть 64-2048 байт"
+  # CDN uplink (cookie/header chunks) требует packet-up — переключаем автоматически.
   CLIENT_MODE="packet-up"
+  XHTTP_MODE="packet-up"
+  echo "CDN_ENABLED=1: XHTTP mode → packet-up (CLIENT_MODE/XHTTP_MODE)"
 fi
 case "$XHTTP_H3_DOWNLOAD" in
   0|1) ;;
@@ -217,12 +233,28 @@ case "$WARP_ENABLED" in
   *) _die "WARP_ENABLED должен быть 0 или 1. Сейчас: '${WARP_ENABLED}'" ;;
 esac
 if [[ "$WARP_ENABLED" == "1" ]]; then
-  [[ "$ROLE" == "edge" || "$ROLE" == "relay" ]] || _die "WARP_ENABLED поддерживается для ROLE=edge или relay"
+  [[ "$ROLE" == "edge" || "$ROLE" == "relay" || "$ROLE" == "backbone" ]] || _die "WARP_ENABLED поддерживается для ROLE=edge, relay или backbone"
   [[ -n "$WARP_PRIVATE_KEY" && -n "$WARP_ADDRESS" ]] || _die "WARP_ENABLED=1 требует WARP_PRIVATE_KEY и WARP_ADDRESS из WARP WireGuard-профиля"
-  [[ -n "$WARP_DOMAINS" ]] || _die "WARP_ENABLED=1 требует хотя бы один домен в WARP_DOMAINS"
+  # WARP_DOMAINS опционален на всех ролях: RU_* всё равно в warp при WARP_ENABLED=1.
   [[ "$WARP_MTU" =~ ^[0-9]+$ ]] && [[ "$WARP_MTU" -ge 576 && "$WARP_MTU" -le 1420 ]] || _die "WARP_MTU должен быть числом от 576 до 1420"
   if [[ -n "$WARP_RESERVED" && ! "$WARP_RESERVED" =~ ^[0-9]+,[0-9]+,[0-9]+$ ]]; then
     _die "WARP_RESERVED должен быть пустым или тремя числами через запятую (например 1,2,3)"
+  fi
+fi
+case "$TELEMT_WEB_ENABLED" in
+  0|1) ;;
+  *) _die "TELEMT_WEB_ENABLED должен быть 0 или 1. Сейчас: '${TELEMT_WEB_ENABLED}'" ;;
+esac
+if [[ "$TELEMT_WEB_ENABLED" == "1" ]]; then
+  [[ -n "$TELEMT_WEB_BACKEND" ]] || _die "TELEMT_WEB_ENABLED=1 требует TELEMT_WEB_BACKEND (host:port)"
+  [[ -n "$TELEMT_WEB_HOST_SUFFIX" ]] || _die "TELEMT_WEB_ENABLED=1 требует TELEMT_WEB_HOST_SUFFIX (например .newip.dev)"
+  if [[ -n "$TELEMT_WEB_XHTTP_LINK" ]]; then
+    [[ "$ROLE" == "relay" ]] || _die "TELEMT_WEB_XHTTP_LINK только для ROLE=relay"
+    [[ "$TELEMT_WEB_BACKEND" =~ ^[^:]+:[0-9]+$ ]] || _die "TELEMT_WEB_BACKEND должен быть host:port"
+    [[ "$TELEMT_WEB_REMOTE" =~ ^[^:]+:[0-9]+$ ]] || _die "TELEMT_WEB_REMOTE должен быть host:port"
+  fi
+  if [[ -z "$HAPROXY_EXTRA_CERTS" && -f /etc/haproxy/certs/newip.dev.pem ]]; then
+    HAPROXY_EXTRA_CERTS="/etc/haproxy/certs/newip.dev.pem"
   fi
 fi
 
@@ -332,13 +364,6 @@ if [[ "$ROLE" == "relay" || "$ROLE" == "edge" ]]; then
     fi
   fi
   unset _up_port
-fi
-
-if [[ "$ROLE" == "relay" || "$ROLE" == "edge" ]]; then
-  case "$CLIENT_MODE" in
-    packet-up|stream-up|auto) ;;
-    *) _die "CLIENT_MODE: packet-up, stream-up или auto. Сейчас: '${CLIENT_MODE}'" ;;
-  esac
 fi
 
 if [[ "$ROLE" == "relay" || "$ROLE" == "backbone" ]]; then
@@ -544,7 +569,7 @@ https_url() {
 }
 
 # Собирает ссылку подписки. Хост — DOMAIN_NAME этого сервера.
-# relay/edge: XHTTP + CLIENT_MODE (телефон) + extra.downloadSettings на второй порт.
+# relay/edge: XHTTP CLIENT_MODE (stream-up; при CDN — packet-up) + extra.downloadSettings.
 # backbone: XHTTP + EU_XHTTP_MODE (hop relay), без extra — hop один XHTTP.
 build_vless_link() {
   local uuid="${1:-$UUID}"
@@ -562,8 +587,6 @@ build_vless_link() {
   local dl_port=""
   if [[ "$ROLE" == "backbone" ]]; then
     mode="${EU_XHTTP_MODE:-packet-up}"
-  elif [[ "$CDN_ENABLED" == "1" ]]; then
-    mode="packet-up"
   fi
   if [[ "$CDN_ENABLED" != "1" && ( "$ROLE" == "relay" || "$ROLE" == "edge" ) ]]; then
     dl_port="${DOWNLOAD_LISTEN:-}"
@@ -698,6 +721,80 @@ resolve_relay_eu_uuid() {
   fi
   link="$(fetch_eu_link)" || return 1
   apply_eu_server_link "$link" || return 1
+}
+
+# TELEMT_WEB_XHTTP_LINK → TELEMT_EU_* для dokodemo→VLESS outbound.
+apply_telemt_web_xhttp_link() {
+  local link parsed
+  link="$(printf '%s' "${1:-${TELEMT_WEB_XHTTP_LINK:-}}" | tr -d '\r\n ')"
+  if [[ -z "$link" ]]; then
+    return 0
+  fi
+  if [[ "$link" != vless://* ]]; then
+    echo "TELEMT_WEB_XHTTP_LINK должна начинаться с vless://" >&2
+    return 1
+  fi
+  parsed="$("$PYTHON" - "$link" <<'PY'
+import re
+import sys
+from urllib.parse import parse_qs, unquote, urlparse
+
+raw = sys.argv[1]
+u = urlparse(raw)
+uuid = u.username or ""
+host = u.hostname or ""
+port = u.port
+qs = parse_qs(u.query, keep_blank_values=False)
+sni = unquote((qs.get("sni") or [host])[0] or "")
+sec = unquote((qs.get("security") or ["tls"])[0] or "tls").lower()
+typ = unquote((qs.get("type") or ["tcp"])[0] or "tcp")
+path = unquote((qs.get("path") or [""])[0] or "")
+mode = unquote((qs.get("mode") or [""])[0] or "")
+flow = unquote((qs.get("flow") or [""])[0] or "")
+if not uuid or not host:
+    sys.stderr.write("TELEMT_WEB_XHTTP_LINK: нет UUID или хоста\n")
+    sys.exit(1)
+if not re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", uuid):
+    sys.stderr.write("TELEMT_WEB_XHTTP_LINK: UUID не разобрать\n")
+    sys.exit(1)
+if port is None:
+    port = 443 if sec == "tls" else 80
+if not 1 <= int(port) <= 65535:
+    sys.stderr.write("TELEMT_WEB_XHTTP_LINK: плохой порт\n")
+    sys.exit(1)
+if sec not in ("tls", "none"):
+    sys.stderr.write("TELEMT_WEB_XHTTP_LINK: security=tls|none\n")
+    sys.exit(1)
+if not sni:
+    sni = host
+if typ != "xhttp" or flow:
+    sys.stderr.write("TELEMT_WEB_XHTTP_LINK: нужен type=xhttp без flow\n")
+    sys.exit(1)
+if not path:
+    sys.stderr.write("TELEMT_WEB_XHTTP_LINK: нет path\n")
+    sys.exit(1)
+if not path.startswith("/"):
+    path = "/" + path
+if not mode:
+    mode = "packet-up"
+if mode not in ("packet-up", "stream-up", "auto"):
+    sys.stderr.write(f"TELEMT_WEB_XHTTP_LINK: mode={mode} — packet-up/stream-up/auto\n")
+    sys.exit(1)
+print(f"TELEMT_EU_UUID={uuid}")
+print(f"TELEMT_EU_HOST={host}")
+print(f"TELEMT_EU_PORT={port}")
+print(f"TELEMT_EU_SNI={sni}")
+print(f"TELEMT_EU_SECURITY={sec}")
+print(f"TELEMT_EU_XHTTP_PATH={path}")
+print(f"TELEMT_EU_XHTTP_MODE={mode}")
+PY
+)" || return 1
+  eval "$parsed"
+  if [[ -z "${TELEMT_EU_UUID:-}" || -z "${TELEMT_EU_HOST:-}" || -z "${TELEMT_EU_XHTTP_PATH:-}" ]]; then
+    echo "TELEMT_WEB_XHTTP_LINK не разобралась" >&2
+    return 1
+  fi
+  echo "Telemt XHTTP hop: ${TELEMT_EU_HOST}:${TELEMT_EU_PORT} security=${TELEMT_EU_SECURITY} sni=${TELEMT_EU_SNI} path=${TELEMT_EU_XHTTP_PATH} mode=${TELEMT_EU_XHTTP_MODE}"
 }
 
 # Качает подписку с backbone. Пишет vless:// в stdout.
@@ -881,7 +978,10 @@ write_xray_config() {
     "$CDN_ENABLED" "$CDN_UPLINK_HTTP_METHOD" "$CDN_UPLINK_DATA_PLACEMENT" "$CDN_UPLINK_CHUNK_SIZE" \
     "$WARP_ENABLED" "$WARP_PRIVATE_KEY" "$WARP_ADDRESS" "$WARP_RESERVED" \
     "$WARP_ENDPOINT" "$WARP_PUBLIC_KEY" "$WARP_MTU" "$WARP_DOMAINS" \
-    "${OPTIONAL_IP:-}" <<'PY'
+    "${OPTIONAL_IP:-}" \
+    "${TELEMT_EU_UUID:-}" "${TELEMT_EU_HOST:-}" "${TELEMT_EU_PORT:-}" "${TELEMT_EU_SNI:-}" \
+    "${TELEMT_EU_SECURITY:-tls}" "${TELEMT_EU_XHTTP_PATH:-}" "${TELEMT_EU_XHTTP_MODE:-}" \
+    "${TELEMT_WEB_BACKEND:-}" "${TELEMT_WEB_REMOTE:-}" <<'PY'
 import json, sys
 
 (
@@ -893,6 +993,9 @@ import json, sys
     warp_enabled, warp_private_key, warp_address, warp_reserved,
     warp_endpoint, warp_public_key, warp_mtu, warp_domains,
     optional_ip,
+    telemt_eu_uuid, telemt_eu_host, telemt_eu_port, telemt_eu_sni,
+    telemt_eu_security, telemt_eu_xhttp_path, telemt_eu_xhttp_mode,
+    telemt_backend, telemt_remote,
 ) = sys.argv[1:]
 xport = int(xport)
 eu_port = int(eu_port) if eu_port else 443
@@ -900,6 +1003,13 @@ ag_port = int(ag_port)
 via_eu_port = int(via_eu_port)
 warp_mtu = int(warp_mtu)
 optional_ip = (optional_ip or "").strip()
+telemt_eu_uuid = (telemt_eu_uuid or "").strip()
+telemt_eu_host = (telemt_eu_host or "").strip()
+telemt_eu_security = (telemt_eu_security or "tls").strip().lower() or "tls"
+telemt_eu_xhttp_path = (telemt_eu_xhttp_path or "").strip()
+telemt_eu_xhttp_mode = (telemt_eu_xhttp_mode or "packet-up").strip() or "packet-up"
+telemt_backend = (telemt_backend or "").strip()
+telemt_remote = (telemt_remote or "").strip()
 
 
 def xhttp_settings(path, mode, cdn=False):
@@ -945,8 +1055,6 @@ def warp_domain_list():
             item = "domain:" + item
         if item and item not in domains:
             domains.append(item)
-    if not domains:
-        raise SystemExit("WARP_ENABLED=1 требует домены в WARP_DOMAINS")
     return domains
 
 
@@ -1041,19 +1149,72 @@ if role == "relay":
             "network": "tcp,udp",
         },
     })
+    use_telemt_xhttp = bool(telemt_eu_uuid) and bool(telemt_eu_host) and bool(telemt_eu_xhttp_path) and bool(telemt_backend) and bool(telemt_remote)
+    if use_telemt_xhttp:
+        try:
+            tb_host, tb_port_s = telemt_backend.rsplit(":", 1)
+            tr_host, tr_port_s = telemt_remote.rsplit(":", 1)
+            tb_port = int(tb_port_s)
+            tr_port = int(tr_port_s)
+            telemt_eu_port_i = int(telemt_eu_port) if telemt_eu_port else 443
+        except ValueError as exc:
+            raise SystemExit(f"telemt backend/remote/port: {exc}") from exc
+        inbounds.append({
+            "tag": "telemt-web-in",
+            "listen": tb_host,
+            "port": tb_port,
+            "protocol": "dokodemo-door",
+            "settings": {
+                "address": tr_host,
+                "port": tr_port,
+                "network": "tcp",
+            },
+        })
+        telemt_stream = {
+            "network": "xhttp",
+            "security": telemt_eu_security if telemt_eu_security in ("tls", "none") else "tls",
+            "xhttpSettings": xhttp_settings(telemt_eu_xhttp_path, telemt_eu_xhttp_mode),
+            "sockopt": {"domainStrategy": "UseIPv4"},
+        }
+        if telemt_stream["security"] == "tls":
+            telemt_stream["tlsSettings"] = {
+                "serverName": telemt_eu_sni or telemt_eu_host,
+                "alpn": ["h2"],
+                "fingerprint": "chrome",
+            }
+        outbounds.append({
+            "tag": "telemt_eu",
+            "protocol": "vless",
+            "settings": {
+                "vnext": [{
+                    "address": telemt_eu_host,
+                    "port": telemt_eu_port_i,
+                    "users": [{"id": telemt_eu_uuid, "encryption": "none"}],
+                }]
+            },
+            "streamSettings": telemt_stream,
+        })
     own_direct = [d for d in (
         f"full:{domain}" if domain else "",
         f"full:{eu_host}" if eu_host else "",
+        f"full:{telemt_eu_host}" if use_telemt_xhttp and telemt_eu_host else "",
         f"domain:{cert_domain}" if cert_domain else "",
     ) if d]
     rules = [
         {"type": "field", "inboundTag": ["dns-via-eu"], "outboundTag": foreign},
+    ]
+    if use_telemt_xhttp:
+        rules.append({"type": "field", "inboundTag": ["telemt-web-in"], "outboundTag": "telemt_eu"})
+    rules += [
         {"type": "field", "protocol": ["bittorrent"], "outboundTag": "block"},
         {"type": "field", "domain": ["geosite:category-ads-all", "geosite:category-public-tracker"], "outboundTag": "block"},
     ]
+    # WARP_DOMAINS выше YouTube→direct, иначе YouTube из списка уйдёт в direct.
     if use_warp:
-        rules.append({"type": "field", "domain": warp_domain_list(), "outboundTag": "warp"})
-    # YouTube с RU VPS, не через EU hop. Если домен уже в WARP_DOMAINS — правило WARP выше победит.
+        _wd = warp_domain_list()
+        if _wd:
+            rules.append({"type": "field", "domain": _wd, "outboundTag": "warp"})
+    # YouTube с RU VPS, не через EU hop.
     rules.append({
         "type": "field",
         "domain": [
@@ -1067,12 +1228,15 @@ if role == "relay":
     })
     if own_direct:
         rules.append({"type": "field", "domain": own_direct, "outboundTag": "direct"})
-    rules.append({"type": "field", "domain": ["geosite:category-ru", "geosite:category-ip-geo-detect", "regexp:.*\\.ru$", "regexp:.*\\.su$", "domain:xn--p1ai"], "outboundTag": "direct"})
-    # WARP: не шлём geoip:ru в direct — Instagram/CDN с «российским» IP иначе обойдёт туннель.
+    # RU_*: WARP=1 → warp; WARP=0 → block (как на edge/backbone).
+    ru = ["geosite:category-ru", "geosite:category-ip-geo-detect", "regexp:.*\\.ru$", "regexp:.*\\.su$", "domain:xn--p1ai"]
+    rules.append({"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"})
     if use_warp:
-        rules.append({"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"})
+        rules.append({"type": "field", "domain": ru, "outboundTag": "warp"})
+        rules.append({"type": "field", "ip": ["geoip:ru"], "outboundTag": "warp"})
     else:
-        rules.append({"type": "field", "ip": ["geoip:ru", "geoip:private"], "outboundTag": "direct"})
+        rules.append({"type": "field", "domain": ru, "outboundTag": "block"})
+        rules.append({"type": "field", "ip": ["geoip:ru"], "outboundTag": "block"})
 else:
     # Port 53 → direct (relay dns-via-eu на 94.140.14.14 и т.п.).
     # Не freedom redirect на 127.0.0.1:5353: Xray 26.11 finalrule blackhole'ит
@@ -1085,12 +1249,18 @@ else:
         {"type": "field", "domain": ["geosite:category-ads-all", "geosite:category-public-tracker"], "outboundTag": "block"},
         {"type": "field", "ip": ["geoip:private"], "outboundTag": "direct"},
     ]
-    if role == "edge" and warp_enabled == "1":
+    # edge/backbone: та же механика RU_*, что и на relay.
+    ru = ["geosite:category-ru", "geosite:category-ip-geo-detect", "regexp:.*\\.ru$", "regexp:.*\\.su$", "domain:xn--p1ai"]
+    if warp_enabled == "1":
         outbounds.append(warp_outbound())
-        rules.append({"type": "field", "domain": warp_domain_list(), "outboundTag": "warp"})
-        ru_warp = ["geosite:category-ru", "geosite:category-ip-geo-detect", "regexp:.*\\.ru$", "regexp:.*\\.su$", "domain:xn--p1ai"]
-        rules.append({"type": "field", "domain": ru_warp, "outboundTag": "warp"})
+        _wd = warp_domain_list()
+        if _wd:
+            rules.append({"type": "field", "domain": _wd, "outboundTag": "warp"})
+        rules.append({"type": "field", "domain": ru, "outboundTag": "warp"})
         rules.append({"type": "field", "ip": ["geoip:ru"], "outboundTag": "warp"})
+    else:
+        rules.append({"type": "field", "domain": ru, "outboundTag": "block"})
+        rules.append({"type": "field", "ip": ["geoip:ru"], "outboundTag": "block"})
 
 cfg = {
     "log": log,
@@ -1157,9 +1327,14 @@ write_haproxy_config() {
   "$PYTHON" - "/tmp/haproxy.cfg" "$DOMAIN_NAME" "$SUBS_PATH" "$xhttp_path" \
     "$ALLOWED_IP" "$HAPROXY_CERT" "$XRAY_XHTTP_LISTEN" "$XRAY_XHTTP_PORT" \
     "$NGINX_FALLBACK" "$DECOY_ADDR" "$tls_port" "$h2_fe_be" "${DOWNLOAD_LISTEN:-}" \
-    "$h3_flag" "$CDN_ENABLED" "$cdn_port" "$PROTOCOL" <<'PY'
+    "$h3_flag" "$CDN_ENABLED" "$cdn_port" "$PROTOCOL" \
+    "$TELEMT_WEB_ENABLED" "$TELEMT_WEB_BACKEND" "$TELEMT_WEB_HOST_SUFFIX" "${HAPROXY_EXTRA_CERTS:-}" <<'PY'
 import sys
-dst, domain, subs, xhttp, allowed, cert, xlisten, xport, nginx, decoy, tls_port, h2_fe_be, download_port, h3_download, cdn_enabled, cdn_port, protocol = sys.argv[1:]
+(
+    dst, domain, subs, xhttp, allowed, cert, xlisten, xport, nginx, decoy,
+    tls_port, h2_fe_be, download_port, h3_download, cdn_enabled, cdn_port, protocol,
+    telemt_enabled, telemt_backend, telemt_suffix, extra_certs,
+) = sys.argv[1:]
 tls_port = int(tls_port)
 cdn_port = int(cdn_port)
 download_port = int(download_port) if download_port and download_port != "0" else 0
@@ -1181,28 +1356,66 @@ use_subs = "use_backend be_subs if is_subs"
 if ips:
     acl_ok = "    acl subs_ok src 127.0.0.1 " + " ".join(ips) + "\n"
     use_subs = "use_backend be_subs if is_subs subs_ok"
-bind_http = "" if cdn_enabled == "1" else "    bind :80"
-bind_ssl = "" if cdn_enabled == "1" else f"    bind :{tls_port} ssl crt {cert} alpn h2,http/1.1"
+crt_bits = [f"crt {cert}"] + [f"crt {c}" for c in extra_certs.split() if c.strip()]
+crt_chain = " ".join(crt_bits)
+# CLIENT_PORT=80: только TLS на :80 (с RU часто открыт лишь 80; cleartext VLESS Xray запрещает).
+if cdn_enabled == "1":
+    bind_http = ""
+    bind_ssl = ""
+elif tls_port == 80:
+    bind_http = ""
+    bind_ssl = f"    bind :80 ssl {crt_chain} alpn h2,http/1.1"
+else:
+    bind_http = "    bind :80"
+    bind_ssl = f"    bind :{tls_port} ssl {crt_chain} alpn h2,http/1.1"
 bind_cdn = f"\n    bind :{cdn_port}" if cdn_enabled == "1" else ""
 bind_h3 = ""
 quic_compat = ""
 if h3_download == "1" and use_xhttp:
-    bind_h3 = f"\n    bind quic4@0.0.0.0:{tls_port} ssl crt {cert} alpn h3"
+    bind_h3 = f"\n    bind quic4@0.0.0.0:{tls_port} ssl {crt_chain} alpn h3 name fe_quic"
     quic_compat = "    limited-quic\n"
 if cdn_enabled != "1" and download_port and download_port != tls_port:
-    bind_ssl += f"\n    bind :{download_port} ssl crt {cert} alpn h2,http/1.1"
-if cdn_enabled == "1":
-    redir = ""
-elif tls_port == 443:
-    redir = "    http-request redirect scheme https code 301 unless { ssl_fc || is_acme }"
-else:
-    redir = (
-        f"    http-request redirect location https://%[hdr(host),field(1,:)]:{tls_port}%[capture.req.uri] "
-        "unless { ssl_fc || is_acme }"
-    )
+    bind_ssl += f"\n    bind :{download_port} ssl {crt_chain} alpn h2,http/1.1"
 xhttp_acl = f"    acl is_xhttp path_beg {xhttp}\n" if use_xhttp else ""
 xhttp_silent = "    http-request set-log-level silent if is_xhttp\n" if use_xhttp else ""
 xhttp_use = "    use_backend be_xray if is_xhttp\n" if use_xhttp else ""
+# :80 plain → XHTTP без редиректа (если есть plain bind).
+xhttp_unless = " || is_xhttp" if use_xhttp else ""
+if cdn_enabled == "1" or tls_port == 80:
+    redir = ""
+elif tls_port == 443:
+    redir = f"    http-request redirect scheme https code 301 unless {{ ssl_fc || is_acme{xhttp_unless} }}"
+else:
+    redir = (
+        f"    http-request redirect location https://%[hdr(host),field(1,:)]:{tls_port}%[capture.req.uri] "
+        f"unless {{ ssl_fc || is_acme{xhttp_unless} }}"
+    )
+telemt_acl = ""
+telemt_use = ""
+be_telemt = ""
+if telemt_enabled == "1":
+    suf = telemt_suffix if telemt_suffix.startswith(".") else "." + telemt_suffix
+    # WEB contract is HTTP/1.1+H2 only — reject H3/QUIC for telemt hosts; single XFF IP.
+    telemt_acl = f"    acl is_telemt_web hdr_end(host) -i {suf} {suf}:443\n"
+    telemt_acl += "    http-request set-var(txn.telemt_web) bool(true) if is_telemt_web\n"
+    telemt_acl += "    http-response del-header Alt-Svc if { var(txn.telemt_web) -m bool }\n"
+    if bind_h3:
+        telemt_acl += (
+            "    acl is_quic so_name fe_quic\n"
+            "    http-request deny deny_status 421 if is_telemt_web is_quic\n"
+        )
+    telemt_use = "    use_backend be_telemt_web if is_telemt_web\n"
+    be_telemt = f"""
+backend be_telemt_web
+    mode http
+    retries 0
+    option http-no-delay
+    timeout server 1h
+    timeout tunnel 1h
+    http-request del-header X-Forwarded-For
+    http-request set-header X-Forwarded-For %[src]
+    server telemt_web {telemt_backend} check inter 10s fall 3 rise 2
+"""
 be_xray = ""
 if use_xhttp:
     be_xray = f"""
@@ -1241,22 +1454,22 @@ defaults
     timeout client  1h
     timeout server  1h
     timeout tunnel  1h
-    timeout http-request 15s
+    timeout http-request {"65s" if telemt_enabled == "1" else "15s"}
     timeout http-keep-alive 10s
 
 frontend fe_tls
 {bind_http}
 {bind_ssl}{bind_h3}{bind_cdn}
-{redir}
 
     acl is_cdn_origin dst_port {cdn_port}
     acl is_acme  path_beg /.well-known/acme-challenge/
 {xhttp_acl}    acl is_subs  path_beg {subs_dir}
-{acl_ok}{xhttp_silent}    http-response set-header Strict-Transport-Security "max-age=31536000" unless is_cdn_origin
+{telemt_acl}{acl_ok}{redir}
+{xhttp_silent}    http-response set-header Strict-Transport-Security "max-age=31536000" unless is_cdn_origin
 
     use_backend be_subs if is_acme
 {xhttp_use}    {use_subs}
-    default_backend be_decoy
+{telemt_use}    default_backend be_decoy
 {be_xray}
 backend be_subs
     server nginx {nginx} send-proxy
@@ -1264,7 +1477,7 @@ backend be_subs
 backend be_decoy
     http-request set-header Host {domain}
     server searxng {decoy}
-"""
+{be_telemt}"""
 with open(dst, "w", encoding="utf-8") as f:
     f.write(cfg)
 PY
