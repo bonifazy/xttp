@@ -107,10 +107,11 @@ if grep -qE '^[[:space:]]*WARP_ENDPOINT=' "${SCRIPT_DIR}/.env"; then
 fi
 WARP_PUBLIC_KEY="${WARP_PUBLIC_KEY:-bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=}"
 WARP_MTU="${WARP_MTU:-1280}"
-# Пустой WARP_DOMAINS="" в .env сохраняем (только RU_*). Нет ключа — дефолт IG/Strava.
+# Нет ключа или пустой WARP_DOMAINS → только RU_* (*.ru/.su/.рф, category-ru, geoip:ru).
 if ! grep -qE '^[[:space:]]*WARP_DOMAINS=' "${SCRIPT_DIR}/.env" 2>/dev/null; then
-  WARP_DOMAINS="${WARP_DOMAINS:-instagram.com,cdninstagram.com,fbcdn.net,ig.me,strava.com,strava-cdn.com,stravausercontent.com}"
+  WARP_DOMAINS=""
 fi
+WARP_DOMAINS="${WARP_DOMAINS:-}"
 EU_SNI="${EU_SERVER_DOMAIN}"
 EU_XHTTP_PATH="${EU_XHTTP_PATH:-}"
 

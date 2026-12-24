@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Hysteria2 protocol helpers for PROTOCOL=hysteria. Sourced from common.sh.
 # TCP :CLIENT_PORT — HAProxy + SearXNG; UDP :CLIENT_PORT — Hysteria (masquerade → SearXNG).
-# WARP=1: RU_* (+ WARP_DOMAINS) → local Xray SOCKS → WireGuard WARP (reserved поддерживается).
+# WARP=1: RU_* (и необязательный WARP_DOMAINS) → local Xray SOCKS → WireGuard WARP.
 # WARP=0: RU_* → reject.
 # Торренты: reject (Hysteria без sniff protocol=bittorrent; geosite trackers + порты).
 

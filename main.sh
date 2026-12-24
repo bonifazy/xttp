@@ -8,7 +8,7 @@
 #      обязан покрывать DOMAIN_NAME; пара копируется в /etc/ssl/<CERT_DOMAIN>.
 #   3. DNS DOMAIN_NAME смотрит на этот VPS
 #   4. ROLE=relay: EU_SERVER_LINK = hop backbone, или WARP=1 без hop
-#      (YouTube/список в WARP_DOMAINS через WARP). SUBS_PATH из secrets.
+#      (непустой WARP_DOMAINS дополнительно через WARP). SUBS_PATH из secrets.
 #
 # Идемпотентно: .xttp_secrets не перезаписывает. Конфиги собирает заново.
 # PROTOCOL=xttp: ROLE=relay/edge — XHTTP; backbone — hop packet-up.
