@@ -14,11 +14,13 @@
 # PROTOCOL=xttp: ROLE=relay/edge — XHTTP; backbone — hop packet-up.
 # PROTOCOL=hysteria: ROLE=edge — Hysteria2 UDP :CLIENT_PORT; TCP — HAProxy+SearXNG.
 #   WARP=1 → Hysteria ACL RU_* → Xray SOCKS → WireGuard WARP; WARP=0 → RU_* reject.
+#   Торренты (trackers + порты) → reject в Hysteria ACL.
 # Xray: официальный ELF XTLS из xray-core/xray-linux-* (на Mac: ./build_xray_release.sh).
 set -euo pipefail
 
 # shellcheck disable=SC1091
 source /home/dim/xttp/common.sh
+ensure_warp_profile
 if [[ -e /tmp/fullchain.crt || -e /tmp/cert.key ]]; then
   ensure_apt_packages openssl
 fi
@@ -171,6 +173,10 @@ if [[ "$PROTOCOL" == "hysteria" ]]; then
   write_secrets
   LINK_FILE="/var/www/html/${SUBS_PATH}/update_subs_link"
   echo "HYSTERIA_PASSWORD: задан"
+
+  echo "Загрузка geoip/geosite"
+  install_geodata
+  echo ""
 
   echo "Собираю конфиги (HAProxy TCP + Hysteria UDP)"
   write_nginx_config

@@ -94,24 +94,17 @@ CDN_UPLINK_CHUNK_SIZE="${CDN_UPLINK_CHUNK_SIZE:-512}"
 CDN_PREFIX_URL="${CDN_PREFIX_URL:-https://tech.cdn.yandex.net/prefixes/yc.json}"
 ACME_EMAIL="${ACME_EMAIL:-}"
 XHTTP_H3_DOWNLOAD="${XHTTP_H3_DOWNLOAD:-0}"
-WARP="${WARP:-0}"
+# Нет ключа WARP в .env → 1. Явный WARP=0 выключает.
+WARP="${WARP:-1}"
 WARP_PRIVATE_KEY="${WARP_PRIVATE_KEY:-}"
 WARP_ADDRESS="${WARP_ADDRESS:-}"
 WARP_RESERVED="${WARP_RESERVED:-}"
-WARP_ENDPOINT_EDGE="${WARP_ENDPOINT_EDGE:-162.159.195.1:2408}"
-WARP_ENDPOINT_RELAY="${WARP_ENDPOINT_RELAY:-8.34.70.140:2408}"
+# Пустой/нет WARP_ENDPOINT → Москва DME. Роль на endpoint не влияет.
+WARP_ENDPOINT="${WARP_ENDPOINT:-162.159.195.1:2408}"
 _WARP_ENDPOINT_FROM_ENV=""
 if grep -qE '^[[:space:]]*WARP_ENDPOINT=' "${SCRIPT_DIR}/.env"; then
   _WARP_ENDPOINT_FROM_ENV="${WARP_ENDPOINT:-}"
 fi
-if [[ -z "${WARP_ENDPOINT:-}" ]]; then
-  if [[ "$ROLE" == "edge" || "$ROLE" == "backbone" ]]; then
-    WARP_ENDPOINT="$WARP_ENDPOINT_EDGE"
-  elif [[ "$ROLE" == "relay" ]]; then
-    WARP_ENDPOINT="$WARP_ENDPOINT_RELAY"
-  fi
-fi
-WARP_ENDPOINT="${WARP_ENDPOINT:-engage.cloudflareclient.com:2408}"
 WARP_PUBLIC_KEY="${WARP_PUBLIC_KEY:-bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=}"
 WARP_MTU="${WARP_MTU:-1280}"
 # Пустой WARP_DOMAINS="" в .env сохраняем (только RU_*). Нет ключа — дефолт IG/Strava.
@@ -130,13 +123,11 @@ if [[ -f "${SCRIPT_DIR}/.warp_secrets" ]]; then
   # shellcheck disable=SC1091
   source "${SCRIPT_DIR}/.warp_secrets"
 fi
-# Пин из .env важнее endpoint, который записал wgcf.
+# Пин из .env важнее endpoint, который записал wgcf. Иначе снова DME.
 if [[ -n "${_WARP_ENDPOINT_FROM_ENV:-}" ]]; then
   WARP_ENDPOINT="${_WARP_ENDPOINT_FROM_ENV}"
-elif [[ "$ROLE" == "edge" || "$ROLE" == "backbone" ]]; then
-  WARP_ENDPOINT="$WARP_ENDPOINT_EDGE"
-elif [[ "$ROLE" == "relay" ]]; then
-  WARP_ENDPOINT="$WARP_ENDPOINT_RELAY"
+else
+  WARP_ENDPOINT="162.159.195.1:2408"
 fi
 if [[ -n "${WARP_ENDPOINT:-}" && "$WARP_ENDPOINT" != *:* ]]; then
   WARP_ENDPOINT="${WARP_ENDPOINT}:2408"
@@ -238,13 +229,25 @@ case "$WARP" in
 esac
 if [[ "$WARP" == "1" ]]; then
   [[ "$ROLE" == "edge" || "$ROLE" == "relay" || "$ROLE" == "backbone" ]] || _die "WARP поддерживается для ROLE=edge, relay или backbone"
-  [[ -n "$WARP_PRIVATE_KEY" && -n "$WARP_ADDRESS" ]] || _die "WARP=1 требует WARP_PRIVATE_KEY и WARP_ADDRESS из WARP WireGuard-профиля"
   # WARP_DOMAINS опционален на всех ролях: RU_* всё равно в warp при WARP=1.
   [[ "$WARP_MTU" =~ ^[0-9]+$ ]] && [[ "$WARP_MTU" -ge 576 && "$WARP_MTU" -le 1420 ]] || _die "WARP_MTU должен быть числом от 576 до 1420"
   if [[ -n "$WARP_RESERVED" && ! "$WARP_RESERVED" =~ ^[0-9]+,[0-9]+,[0-9]+$ ]]; then
     _die "WARP_RESERVED должен быть пустым или тремя числами через запятую (например 1,2,3)"
   fi
 fi
+
+# WARP=1 без .warp_secrets: регистрируем профиль. status.sh только читает — не зовёт.
+ensure_warp_profile() {
+  [[ "$WARP" == "1" ]] || return 0
+  if [[ -n "${WARP_PRIVATE_KEY:-}" && -n "${WARP_ADDRESS:-}" ]]; then
+    return 0
+  fi
+  echo "WARP=1: нет .warp_secrets — регистрирую Cloudflare WARP"
+  WARP_SETUP_APPLY=0 "${SCRIPT_DIR}/warp_setup.sh" || _die "не удалось создать WARP-профиль"
+  # shellcheck disable=SC1091
+  source "${SCRIPT_DIR}/.warp_secrets"
+  [[ -n "${WARP_PRIVATE_KEY:-}" && -n "${WARP_ADDRESS:-}" ]] || _die "WARP=1 требует WARP_PRIVATE_KEY и WARP_ADDRESS из WARP WireGuard-профиля"
+}
 case "$TELEMT_WEB_ENABLED" in
   0|1) ;;
   *) _die "TELEMT_WEB_ENABLED должен быть 0 или 1. Сейчас: '${TELEMT_WEB_ENABLED}'" ;;
@@ -1486,9 +1489,13 @@ with open(dst, "w", encoding="utf-8") as f:
     f.write(cfg)
 PY
   if [[ "$h3_flag" == "1" ]]; then
-    if [[ -z "$hap_bin" ]] || ! sudo "$hap_bin" -c -f /tmp/haproxy.cfg; then
+    if [[ -z "$hap_bin" ]] || ! sudo "$hap_bin" -c -f /tmp/haproxy.cfg >/dev/null 2>&1; then
       rm -f /tmp/haproxy.cfg
-      _die "HAProxy не поддерживает или не принял QUIC bind. Нужна сборка HAProxy с HTTP/3/QUIC; текущий конфиг не установлен."
+      # Ubuntu 22.04 stock 2.4 без QUIC; кастомная сборка с HTTP/3 нужна только для H3.
+      echo "HAProxy без QUIC — XHTTP_H3_DOWNLOAD → 0 (конфиг без quic4/limited-quic)"
+      XHTTP_H3_DOWNLOAD=0
+      write_haproxy_config
+      return
     fi
   fi
   sudo install -o root -g haproxy -m 640 /tmp/haproxy.cfg "$HAPROXY_CFG"

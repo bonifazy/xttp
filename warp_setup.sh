@@ -19,20 +19,15 @@ fail() { printf 'Ошибка: %s\n' "$*" >&2; exit 1; }
 # .env is a trusted shell config used by the project.
 # shellcheck disable=SC1090
 source "$ENV_FILE"
-WARP="${WARP:-0}"
+# Нет ключа WARP в .env → 1 (как в common.sh).
+WARP="${WARP:-1}"
 if [[ "$WARP" == "0" ]]; then
   printf 'WARP=0: пропускаю регистрацию и настройку WARP/wgcf. VPS не изменён.\n'
   exit 0
 fi
-[[ "$WARP" == "1" ]] || fail "укажите WARP=0 или WARP=1 в .env"
+[[ "$WARP" == "1" ]] || fail "WARP должен быть 0 или 1. Сейчас: '${WARP}'"
 [[ "${ROLE:-}" == "edge" || "${ROLE:-}" == "relay" || "${ROLE:-}" == "backbone" ]] || fail "WARP outbound поддерживается на ROLE=edge, relay или backbone"
-if [[ -z "${WARP_ENDPOINT:-}" ]]; then
-  if [[ "$ROLE" == "edge" || "$ROLE" == "backbone" ]]; then
-    WARP_ENDPOINT="${WARP_ENDPOINT_EDGE:-162.159.195.1:2408}"
-  elif [[ "$ROLE" == "relay" ]]; then
-    WARP_ENDPOINT="${WARP_ENDPOINT_RELAY:-8.34.70.140:2408}"
-  fi
-fi
+WARP_ENDPOINT="${WARP_ENDPOINT:-162.159.195.1:2408}"
 if [[ -n "${WARP_ENDPOINT:-}" && "$WARP_ENDPOINT" != *:* ]]; then
   WARP_ENDPOINT="${WARP_ENDPOINT}:2408"
 fi
@@ -136,6 +131,8 @@ finally:
 PY
 
 printf 'WARP профиль сохранён в %s (права 600)\n' "$SECRETS_FILE"
-printf 'Применяю Xray outbound и WARP_DOMAINS через main.sh...\n'
-cd "$SCRIPT_DIR"
-./main.sh
+if [[ "${WARP_SETUP_APPLY:-1}" == "1" ]]; then
+  printf 'Применяю Xray outbound и WARP_DOMAINS через main.sh...\n'
+  cd "$SCRIPT_DIR"
+  ./main.sh
+fi

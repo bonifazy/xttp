@@ -4,6 +4,7 @@ set -euo pipefail
 # Меняет UUID и XHTTP_PATH (ссылка подписки). Hop EU_XHTTP_PATH на relay не трогает.
 # shellcheck disable=SC1091
 source /home/dim/xttp/common.sh
+ensure_warp_profile
 
 if [[ ! -f "$SECRETS_FILE" ]]; then
   echo "Нет .xttp_secrets: сначала запустите main.sh"

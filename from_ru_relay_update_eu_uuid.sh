@@ -5,6 +5,7 @@ set -euo pipefail
 # Если рабочий конфиг Xray уже есть — пересобирает его и рестартует.
 # shellcheck disable=SC1091
 source /home/dim/xttp/common.sh
+ensure_warp_profile
 
 if [[ "$ROLE" != "relay" ]]; then
   echo "from_ru_relay_update_eu_uuid.sh только для ROLE=relay (сейчас: ${ROLE})"

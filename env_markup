@@ -2,13 +2,11 @@ ROLE="edge"
 
 PROTOCOL="xttp"
 # PROTOCOL="hysteria"
-# hysteria + WARP=1: Hysteria ACL (geoip/geosite/suffix RU + WARP_DOMAINS) → 127.0.0.1:11087 Xray SOCKS → WARP.
-# hysteria + WARP=0: те же RU_* → reject. Нужен Hysteria >= 2.14 (pin app/v2.14.1).
 
 # DOMAIN_NAME="REGION.nerabotaet.com"
 # DOMAIN_NAME="REGION.newip.dev"
 
-ALLOWED_IP="31.148.6.240 62.113.113.93 91.212.150.50 93.183.92.89 178.159.94.30 91.201.112.87"
+ALLOWED_IP="62.113.113.93 91.212.150.50 93.183.92.89 178.159.94.30 91.201.112.87"
 
 # Extra IPv4 for Xray freedom sendThrough (xttp). Empty = default route / primary IP.
 # OPTIONAL_IP=""
@@ -17,59 +15,4 @@ CLIENT_PORT=443
 # if you use CDN, set download port: 0.
 DOWNLOAD_PORT=0
 # DOWNLOAD_HOST=""
-# Split tunneling XHTTP: uplink TCP CLIENT_PORT, downlink HTTP/3 UDP CLIENT_PORT.
-# Turn on only if QUIC supported by HAProxy.
 XHTTP_H3_DOWNLOAD=0
-# XHTTP mode: всегда stream-up. CLIENT_MODE в .env нет.
-# CDN_ENABLED=1 → автоматически packet-up (CLIENT_MODE + XHTTP_MODE + ссылка подписки).
-# CDN_ENABLED=0
-# CDN_ORIGIN_PORT=18081
-
-# *** Specific settings! ***
-
-# Set domain without wildcard cert
-# ACME_EMAIL="you@example.com"
-
-# current role 'relay': backbone EU_SERVER_LINK="vless://..."
-EU_SERVER_LINK=""
-# current role 'relay': backbone domain, if EU_SERVER_LINK is not specified
-EU_SERVER_DOMAIN="EUR_REGION.nerabotaet.com"
-# current role 'relay': EU_SERVER_LINK port
-EU_SERVER_PORT=443
-
-# Telegram WebProxy (telemt) на том же :443: Host *.newip.dev → TELEMT_WEB_BACKEND.
-# Прямой AWG/LAN: BACKEND=10.10.10.1:18080. Через VLESS+XHTTP: локальный dokodemo + ссылка edge.
-# TELEMT_WEB_ENABLED=1
-# TELEMT_WEB_BACKEND="127.0.0.1:18080"
-# TELEMT_WEB_HOST_SUFFIX=".newip.dev"
-# TELEMT_WEB_XHTTP_LINK="vless://...@latvia.newip.dev:8443?..."
-# TELEMT_WEB_REMOTE="127.0.0.1:18080"
-# HAPROXY_EXTRA_CERTS="/etc/haproxy/certs/newip.dev.pem"
-
-# ROLE=edge|relay|backbone: WARP=1 → `./warp_setup.sh` (профиль в .warp_secrets). 0 — не трогать.
-# Все роли / оба PROTOCOL одинаково для RU_* (*.ru/.su/.рф, category-ru, geoip:ru):
-#   WARP=1 → RU_* через WARP; непустой WARP_DOMAINS дополнительно туда же.
-#   WARP=0 → RU_* block/reject (как bittorrent).
-# PROTOCOL=xttp: Xray routing. PROTOCOL=hysteria: Hysteria ACL → local Xray SOCKS → WireGuard WARP.
-# Relay: остальной зарубежный выход — EU hop, либо весь foreign в WARP без hop.
-WARP=0
-# Пин colo. Пустой WARP_ENDPOINT → по ROLE: edge=Москва DME, relay=HEL.
-# WARP_ENDPOINT_EDGE=162.159.195.1:2408
-# WARP_ENDPOINT_RELAY=8.34.70.140:2408
-# WARP_ENDPOINT=162.159.195.1:2408
-# WARP_DOMAINS="instagram.com,cdninstagram.com,fbcdn.net,ig.me,strava.com,strava-cdn.com,stravausercontent.com"
-# YouTube через WARP (правьте список для следующего RU relay).
-# Без WARP те же домены на relay идут direct с RU VPS, не на EU hop:
-# WARP_DOMAINS="${WARP_DOMAINS},youtube.com,youtu.be,yt.be,youtube-nocookie.com,youtubekids.com,googlevideo.com,ytimg.com,ggpht.com"
-# WARP_DOMAINS="${WARP_DOMAINS},youtubei.googleapis.com,youtube.googleapis.com,youtubeembeddedplayer.googleapis.com,yt3.googleusercontent.com"
-
-# AdGuard. ROLE=relay|edge: *.ru/.su/.рф → Yandex DoH; rest → DNS_PROVIDERS (default Google DoH).
-# ROLE=backbone: все зоны → DNS_PROVIDERS.
-#   google      https://dns.google/dns-query
-#   cloudflare  https://cloudflare-dns.com/dns-query  1.1.1.1  1.0.0.1
-#   dnswatch    84.200.69.80  84.200.70.40
-#   quad9       https://dns.quad9.net/dns-query  9.9.9.9  149.112.112.112
-#   adguard     https://dns.adguard-dns.com/dns-query  94.140.14.14  94.140.15.15
-#   yandex      https://common.dot.dns.yandex.net/dns-query  77.88.8.8
-DNS_PROVIDERS="google"
-

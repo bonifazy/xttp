@@ -3,6 +3,7 @@
 set -euo pipefail
 # shellcheck disable=SC1091
 source /home/dim/xttp/common.sh
+ensure_warp_profile
 
 [[ "$PROTOCOL" == "hysteria" ]] || _die "change_hysteria_passwd.sh: PROTOCOL должен быть hysteria"
 [[ "$ROLE" == "edge" ]] || _die "change_hysteria_passwd.sh: только ROLE=edge"

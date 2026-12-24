@@ -3,6 +3,7 @@
 # TCP :CLIENT_PORT — HAProxy + SearXNG; UDP :CLIENT_PORT — Hysteria (masquerade → SearXNG).
 # WARP=1: RU_* (+ WARP_DOMAINS) → local Xray SOCKS → WireGuard WARP (reserved поддерживается).
 # WARP=0: RU_* → reject.
+# Торренты: reject (Hysteria без sniff protocol=bittorrent; geosite trackers + порты).
 
 HYSTERIA_BIN="${HYSTERIA_BIN:-/usr/local/bin/hysteria}"
 HYSTERIA_DIR="${HYSTERIA_DIR:-/etc/hysteria}"
@@ -62,6 +63,12 @@ publish_hysteria_link() {
   sudo chmod 644 "$LINK_FILE"
 }
 
+# Expr ACL: trackers/порты BT. Hysteria не sniff'ит protocol=bittorrent.
+_hysteria_torrent_match_expr() {
+  printf '%s' 'geosite("category-public-tracker") || dst.port in 6881..6889 || dst.port == 6969'
+  printf '%s' ' || dst.port == 51413 || (proto == "udp" && dst.port == 2710)'
+}
+
 # Expr ACL: RU_* (+ опционально WARP_DOMAINS). outbound = warp|reject.
 _hysteria_ru_match_expr() {
   local extra="" d
@@ -84,10 +91,11 @@ write_hysteria_config() {
   local key="${SSL_DIR}/cert.key"
   local pass="${HYSTERIA_PASSWORD:-}"
   local decoy="http://${DECOY_ADDR}/"
-  local ru_match socks_addr socks_port out_yaml acl_yaml
+  local ru_match torrent_match socks_addr socks_port out_yaml
   [[ -n "$pass" ]] || _die "write_hysteria_config: нет HYSTERIA_PASSWORD"
   [[ -f "$crt" && -f "$key" ]] || _die "write_hysteria_config: нет ${crt} / ${key}"
   ru_match="$(_hysteria_ru_match_expr)"
+  torrent_match="$(_hysteria_torrent_match_expr)"
   socks_addr="$HYSTERIA_WARP_SOCKS_ADDR"
   socks_port="$HYSTERIA_WARP_SOCKS_PORT"
   if [[ "$WARP" == "1" ]]; then
@@ -101,7 +109,11 @@ outbounds:
     type: direct
 
 acl:
+  geoip: ${GEODATA_DIR}/geoip.dat
+  geosite: ${GEODATA_DIR}/geosite.dat
   rules:
+    - outbound: reject
+      match: ${torrent_match}
     - outbound: warp
       match: ${ru_match}
     - outbound: direct
@@ -114,7 +126,11 @@ outbounds:
     type: direct
 
 acl:
+  geoip: ${GEODATA_DIR}/geoip.dat
+  geosite: ${GEODATA_DIR}/geosite.dat
   rules:
+    - outbound: reject
+      match: ${torrent_match}
     - outbound: reject
       match: ${ru_match}
     - outbound: direct
@@ -153,9 +169,9 @@ YAML
   sudo chmod 640 "$HYSTERIA_CFG"
   sudo chown root:root "$HYSTERIA_CFG"
   if [[ "$WARP" == "1" ]]; then
-    echo "Hysteria config: $HYSTERIA_CFG (RU_* + WARP_DOMAINS → socks ${socks_addr}:${socks_port} → WARP)"
+    echo "Hysteria config: $HYSTERIA_CFG (BT reject; RU_* + WARP_DOMAINS → socks ${socks_addr}:${socks_port} → WARP)"
   else
-    echo "Hysteria config: $HYSTERIA_CFG (RU_* → reject)"
+    echo "Hysteria config: $HYSTERIA_CFG (BT reject; RU_* → reject)"
   fi
 }
 
